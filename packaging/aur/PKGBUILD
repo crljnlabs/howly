@@ -1,0 +1,49 @@
+# Maintainer: crljn.labs <crljn.labs@gmail.com>
+pkgbase=howly
+pkgname=('howly' 'howly-kde' 'howly-gnome')
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="AirDrop-compatible file sharing for Linux, built on owly. Not affiliated with Apple."
+arch=('any')
+url="https://github.com/crljnlabs/howly"
+license=('MIT')
+source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+package_howly() {
+  pkgdesc="AirDrop-compatible receiver service + the 'howly-drop' send CLI (desktop-agnostic). Not affiliated with Apple."
+  depends=('owly>=0.5.0' 'libnotify')
+  optdepends=('kdialog: native KDE dialogs for the send picker / text prompt'
+              'zenity: GTK dialogs/progress as a fallback'
+              'wl-clipboard: clipboard send/receive on Wayland'
+              'xclip: clipboard send/receive on X11'
+              'howly-kde: Dolphin right-click menu'
+              'howly-gnome: Nautilus right-click menu')
+  backup=('etc/howly/howly.conf')
+  install=howly.install
+  cd "$srcdir/$pkgbase-$pkgver"
+  install -Dm755 src/howly          "$pkgdir/usr/bin/howly"
+  install -Dm755 src/howly-drop    "$pkgdir/usr/bin/howly-drop"
+  install -Dm755 src/howly-receive "$pkgdir/usr/bin/howly-receive"
+  install -Dm644 src/howly.service "$pkgdir/usr/lib/systemd/user/howly.service"
+  install -Dm644 src/howly.conf    "$pkgdir/etc/howly/howly.conf"
+  install -Dm644 LICENSE   "$pkgdir/usr/share/licenses/howly/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/howly/README.md"
+}
+
+package_howly-kde() {
+  pkgdesc="KDE/Dolphin 'Send via AirDrop' right-click menu for howly."
+  depends=('howly')
+  cd "$srcdir/$pkgbase-$pkgver"
+  # Plasma 6 requires service menus to be executable, also under /usr/share.
+  install -Dm755 src/kde/howly-send.desktop \
+                 "$pkgdir/usr/share/kio/servicemenus/howly-send.desktop"
+}
+
+package_howly-gnome() {
+  pkgdesc="GNOME/Nautilus 'Send via AirDrop' right-click menu for howly (experimental)."
+  depends=('howly' 'python-nautilus')
+  cd "$srcdir/$pkgbase-$pkgver"
+  install -Dm644 src/gnome/howly-nautilus.py \
+                 "$pkgdir/usr/share/nautilus-python/extensions/howly-nautilus.py"
+}

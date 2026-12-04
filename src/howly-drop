@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# howly-drop — send files to Apple devices over AirDrop (via owly), with a
+# device picker, a progress bar, and a short memory of recent devices.
+#
+#   howly-drop photo.png              # pick a device (recently used ones first)
+#   howly-drop -r photo.png           # resend to the most recent device, no prompt
+#   howly-drop --to "Mein iPhone" a b # send straight to a named device
+#   howly-drop --clipboard            # send the clipboard (as text, or as a link if it is a URL)
+#   howly-drop --gui photo.png        # graphical picker + progress (used by file managers)
+#   howly-drop --list                 # just list who is nearby
+#
+# "AirDrop" is a trademark of Apple Inc.; used here only to describe compatibility.
+set -uo pipefail
+
+GUI=0; TARGET=""; LIST_ONLY=0; AGAIN=0; CLIPBOARD=0; BROWSE_SECONDS=8
+URL_MODE=0; URL=""; CLIP_TMPDIR=""
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
+RECENT="$CACHE_DIR/recent"
+RECENT_WINDOW=600                 # seconds a device stays "recent" (~10 min)
+TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
+mkdir -p "$CACHE_DIR"
+
+owly_version_note() {   # warn (don't fail) if owly differs from the tested version
+  local v; v="$(owly --version 2>/dev/null | awk '{print $NF}')"
+  [[ -n "$v" && "$v" != "$TESTED_OWLY" ]] && \
+    echo "note: howly was tested with owly $TESTED_OWLY; found owly $v — if browse/send parsing looks off, that's why." >&2
+  return 0
+}
+
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --gui) GUI=1; shift;;
+    --to) TARGET="${2:-}"; shift 2;;
+    --list) LIST_ONLY=1; shift;;
+    -r|--again) AGAIN=1; shift;;
+    --clipboard|--text) CLIPBOARD=1; shift;;
+    --) shift; while [[ $# -gt 0 ]]; do args+=("$1"); shift; done;;
+    -*) echo "unknown option: $1" >&2; exit 2;;
+    *) args+=("$1"); shift;;
+  esac
+done
+
+msg() {   # user feedback: notification in GUI mode, stderr otherwise
+  if [[ $GUI -eq 1 ]] && command -v notify-send >/dev/null; then
+    notify-send -a howly "howly" "$1"
+  else
+    echo "$1" >&2
+  fi
+}
+
+clip_paste() {   # print the clipboard contents, or fail if no tool is available
+  if   command -v wl-paste >/dev/null; then wl-paste -n
+  elif command -v xclip    >/dev/null; then xclip -o -selection clipboard
+  elif command -v xsel     >/dev/null; then xsel -b
+  else return 1; fi
+}
+
+remember() {   # store a device name as most-recently-used (newest line first)
+  local name="$1" now; now=$(date +%s)
+  { printf '%s\t%s\n' "$now" "$name"
+    [[ -f "$RECENT" ]] && grep -vF "	$name" "$RECENT"
+  } | head -n 50 > "$RECENT.tmp" && mv "$RECENT.tmp" "$RECENT"
+}
+recent_names() {   # names used within RECENT_WINDOW, newest first
+  [[ -f "$RECENT" ]] || return 0
+  local now; now=$(date +%s)
+  awk -v now="$now" -v win="$RECENT_WINDOW" -F'\t' '($1+win)>=now{print $2}' "$RECENT"
+}
+
+ensure_radio() {   # awdl0 is kept up by howly.service; otherwise bring it up ourselves
+  if ! ip link show awdl0 >/dev/null 2>&1; then
+    owly radio up >/dev/null 2>&1 &
+    RADIO_PID=$!
+    sleep 3
+  fi
+}
+cleanup() {
+  [[ -n "${RADIO_PID:-}" ]] && kill "$RADIO_PID" 2>/dev/null || true
+  [[ -n "$CLIP_TMPDIR" ]] && rm -rf "$CLIP_TMPDIR" || true
+}
+trap cleanup EXIT
+
+list_receivers() {   # owly browse prints:  <mac> "<Name>" (<addr>:port)
+  owly browse --seconds "$BROWSE_SECONDS" 2>/dev/null \
+    | sed -E '/^\s*$/d' \
+    | sed -E 's/^[^"]*"([^"]+)".*$/\1/; s/ +$//'
+}
+
+owly_version_note
+
+if [[ $LIST_ONLY -eq 1 ]]; then
+  ensure_radio
+  echo "Nearby AirDrop receivers:"; list_receivers | sed 's/^/  - /'
+  echo "Recently used:";           recent_names  | sed 's/^/  * /'
+  exit 0
+fi
+
+# --clipboard: build the payload from the clipboard. A single-line http(s) URL
+# is sent as a link (the iPhone opens it); anything else as a clipboard.txt file.
+if [[ $CLIPBOARD -eq 1 ]]; then
+  text="$(clip_paste)" || { msg "no clipboard tool found. Install wl-clipboard (Wayland) or xclip/xsel (X11)."; exit 1; }
+  [[ -n "$text" ]] || { msg "clipboard is empty."; exit 1; }
+  if [[ "$text" =~ ^https?://[^[:space:]]+$ ]]; then
+    URL_MODE=1; URL="$text"
+  else
+    CLIP_TMPDIR="$(mktemp -d /tmp/howly-clip.XXXXXX)"
+    printf '%s' "$text" > "$CLIP_TMPDIR/clipboard.txt"
+    args=("$CLIP_TMPDIR/clipboard.txt")
+  fi
+fi
+
+if [[ $URL_MODE -eq 0 ]]; then
+  [[ ${#args[@]} -gt 0 ]] || { echo "usage: howly-drop [--gui] [--to NAME] [-r] FILE... | --clipboard" >&2; exit 2; }
+  for f in "${args[@]}"; do [[ -f "$f" ]] || { msg "file not found: $f"; exit 1; }; done
+fi
+
+# -r/--again: straight to the most recent device, no discovery UI.
+if [[ -z "$TARGET" && $AGAIN -eq 1 ]]; then
+  TARGET="$(recent_names | head -n1)"
+  [[ -n "$TARGET" ]] || { msg "no recent device to resend to."; exit 1; }
+fi
+
+ensure_radio
+
+if [[ -z "$TARGET" ]]; then
+  mapfile -t RECENTS < <(recent_names)
+  mapfile -t NEARBY  < <(list_receivers)
+  declare -A seen; CAND=()
+  for n in "${RECENTS[@]}" "${NEARBY[@]}"; do
+    [[ -n "$n" && -z "${seen[$n]:-}" ]] && { CAND+=("$n"); seen[$n]=1; }
+  done
+  [[ ${#CAND[@]} -gt 0 ]] || { msg "no AirDrop device found. On the target set AirDrop to 'Everyone' and keep it awake."; exit 1; }
+  if [[ $GUI -eq 1 ]]; then
+    menu=(); i=0; for n in "${CAND[@]}"; do menu+=("$i" "$n"); i=$((i+1)); done
+    if command -v kdialog >/dev/null; then
+      sel=$(kdialog --title howly --menu "Send to which device?" "${menu[@]}") || exit 0
+    elif command -v zenity >/dev/null; then
+      sel=$(zenity --list --title=howly --text="Send to which device?" \
+            --column=n --column=Device "${menu[@]}") || exit 0
+    else
+      msg "need kdialog or zenity for the graphical picker"; exit 1
+    fi
+    TARGET="${CAND[$sel]}"
+  else
+    echo "Send to which device? (recent ones first; Enter = 0)"
+    i=0; for n in "${CAND[@]}"; do echo "  [$i] $n"; i=$((i+1)); done
+    read -rp "number: " sel; sel="${sel:-0}"
+    TARGET="${CAND[$sel]:-}"
+  fi
+fi
+[[ -n "$TARGET" ]] || { msg "no device chosen."; exit 1; }
+
+# --- send a link ---
+if [[ $URL_MODE -eq 1 ]]; then
+  echo "Sending link to \"$TARGET\": $URL" >&2
+  if owly send --to "$TARGET" --url "$URL"; then
+    remember "$TARGET"; [[ $GUI -eq 1 ]] && notify-send -a howly howly "Link sent to $TARGET ✔" || true; exit 0
+  else
+    [[ $GUI -eq 1 ]] && notify-send -a howly howly "Sending to $TARGET failed ✖" || true; exit 1
+  fi
+fi
+
+# --- send files, with a percentage from owly's "N bytes remaining" ---
+total=0; for f in "${args[@]}"; do total=$(( total + $(stat -c %s "$f") )); done
+[[ $total -gt 0 ]] || total=1
+to_percent() {
+  awk -v total="$total" '
+    { print "#" $0; fflush() }
+    match($0, /([0-9]+) bytes remaining/, m) {
+      p=int((total-m[1])*100/total); if(p<0)p=0; if(p>100)p=100; print p; fflush() }'
+}
+
+echo "Sending to \"$TARGET\": ${args[*]##*/}" >&2
+if [[ $GUI -eq 1 ]] && command -v zenity >/dev/null; then
+  set -o pipefail
+  owly send --to "$TARGET" "${args[@]}" 2>&1 | to_percent \
+    | zenity --progress --title=howly --text="Sending to $TARGET …" \
+             --auto-close --no-cancel --percentage=0
+  rc=${PIPESTATUS[0]}
+else
+  owly send --to "$TARGET" "${args[@]}"; rc=$?
+fi
+
+if [[ $rc -eq 0 ]]; then
+  remember "$TARGET"
+  [[ $GUI -eq 1 ]] && notify-send -a howly howly "Sent to $TARGET ✔" || true
+else
+  [[ $GUI -eq 1 ]] && notify-send -a howly howly "Sending to $TARGET failed ✖" || true
+fi
+exit $rc

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# howly-receive — hold the AWDL radio up and receive AirDrop files into a folder,
+# with a desktop notification per file. Started by howly.service.
+#
+# Settings come from the environment (set them in howly.conf, loaded by the
+# service via EnvironmentFile):
+#   AIRDROP_DIR    where files go            (default: ~/Downloads)
+#   AIRDROP_NAME   the name others see       (default: this host's name)
+#   TEXT_ACTION    what to do with received .txt files:
+#                    ask       (default) pop a dialog: clipboard or keep file
+#                    clipboard copy to clipboard and drop the file (no dialog)
+#                    file      always keep the file (headless-friendly)
+set -uo pipefail
+
+DIR="${AIRDROP_DIR:-$HOME/Downloads}"
+NAME="${AIRDROP_NAME:-$(uname -n)}"
+TEXT_ACTION="${TEXT_ACTION:-ask}"
+TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
+RECENT="$CACHE_DIR/recent"
+mkdir -p "$DIR" "$CACHE_DIR"
+
+owly_ver="$(owly --version 2>/dev/null | awk '{print $NF}')"
+[[ -n "$owly_ver" && "$owly_ver" != "$TESTED_OWLY" ]] && \
+  echo "howly: tested with owly $TESTED_OWLY, found owly $owly_ver — parsing may differ." >&2
+
+notify() {
+  command -v notify-send >/dev/null && \
+    notify-send -a howly -i document-save-symbolic "howly" "$1" || true
+}
+remember() {   # remember a device we exchanged with, so howly-drop offers it
+  local name="$1" now; now=$(date +%s)
+  { printf '%s\t%s\n' "$now" "$name"
+    [[ -f "$RECENT" ]] && grep -vF "	$name" "$RECENT"
+  } | head -n 50 > "$RECENT.tmp" && mv "$RECENT.tmp" "$RECENT"
+}
+clip_copy() {   # read stdin into the clipboard; fail if no tool / no display
+  if   command -v wl-copy >/dev/null; then wl-copy
+  elif command -v xclip   >/dev/null; then xclip -selection clipboard
+  elif command -v xsel    >/dev/null; then xsel -b
+  else return 1; fi
+}
+
+handle_text() {   # decide clipboard vs file for a received text file
+  local path="$1" sender="$2" i
+  for i in $(seq 1 20); do [[ -s "$path" ]] && break; sleep 0.3; done   # wait for the download
+  [[ -s "$path" ]] || return
+  local action="$TEXT_ACTION"
+  if [[ "$action" == ask ]]; then
+    if   command -v kdialog >/dev/null; then
+      kdialog --title howly --yesno "Text from $sender received.\nCopy to clipboard? (No = keep the file)" \
+        && action=clipboard || action=file
+    elif command -v zenity >/dev/null; then
+      zenity --question --title=howly --text="Text from $sender received. Copy to clipboard? (No = keep file)" \
+        && action=clipboard || action=file
+    else
+      action=file   # no UI available -> keep the file
+    fi
+  fi
+  if [[ "$action" == clipboard ]]; then
+    if clip_copy < "$path"; then
+      rm -f "$path"; notify "Text from $sender copied to clipboard"
+    else
+      notify "No clipboard available; kept $path"   # e.g. headless / no wl-clipboard
+    fi
+  fi
+}
+
+# Hold the radio up (owlyd leases the card out).
+owly radio up >/dev/null 2>&1 &
+RADIO_PID=$!
+trap 'kill "$RADIO_PID" 2>/dev/null || true' EXIT
+sleep 3
+
+notify "Receiving as \"$NAME\" → $DIR"
+
+# --accept auto-accepts (no terminal to confirm in). Parse owly's output and
+# notify (plus remember the sender) for each offered file; text files are routed
+# per TEXT_ACTION.
+sender="iPhone"
+stdbuf -oL owly receive --dir "$DIR" --name "$NAME" --accept 2>&1 | while IFS= read -r line; do
+  case "$line" in
+    *"wants to send:"*)
+      sender="$(sed -E 's/^"([^"]+)".*/\1/' <<<"$line")"
+      remember "$sender"
+      ;;
+    *'" '*' bytes'*)
+      f="$(sed -E 's/^\s*"([^"]+)".*/\1/' <<<"$line")"
+      [[ -n "$f" ]] || continue
+      notify "Received from ${sender}: ${f} → $DIR"
+      case "${f,,}" in
+        *.txt|*.text|*.md) handle_text "$DIR/$f" "$sender" & ;;
+      esac
+      ;;
+  esac
+done

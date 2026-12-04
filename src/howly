@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# howly — top-level helper for the howly AirDrop tools.
+set -uo pipefail
+SERVICE=howly.service
+
+cmd="${1:-}"; [[ $# -gt 0 ]] && shift
+
+case "$cmd" in
+  send)            exec howly-drop "$@" ;;
+  list)            exec howly-drop --list ;;
+  reload|restart)  systemctl --user restart "$SERVICE" && echo "howly receiver reloaded (howly.conf re-read)." ;;
+  status)          systemctl --user status "$SERVICE" --no-pager ;;
+  log)             journalctl --user -u "$SERVICE" -f ;;
+  ""|-h|--help)
+    cat <<'EOF'
+howly — AirDrop-compatible sharing for Linux (built on owly)
+
+  howly send FILE...   send files (alias for howly-drop; also: --clipboard, -r, --to)
+  howly list           list nearby / recently used devices
+  howly reload         apply howly.conf changes (restarts the receiver service)
+  howly status         receiver service status
+  howly log            follow the receiver log
+
+Received files arrive in ~/Downloads (configurable in howly.conf).
+EOF
+    ;;
+  *) echo "unknown command: $cmd (try: howly --help)" >&2; exit 2 ;;
+esac

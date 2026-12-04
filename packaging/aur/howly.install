@@ -1,0 +1,22 @@
+post_install() {
+  cat <<'EOF'
+==> howly installed.
+
+  1) Point owly at the right Wi-Fi card (one time):
+       edit /etc/owly/radio.toml  ->  station = "wlpXXX"
+       verify:  owly doctor        (should say "ready")
+
+  2) Turn on the background receiver (per user, starts at login):
+       systemctl --user enable --now howly.service
+
+  3) Use it:
+       howly-drop file.png        # pick a device and send
+       howly-drop -r file.png     # resend to the last device
+       received files -> ~/Downloads (one notification per file)
+
+  For a right-click menu install howly-kde (Dolphin) or howly-gnome (Nautilus).
+  The receiver auto-accepts every file while a sender's AirDrop is on "Everyone".
+  Not affiliated with or endorsed by Apple.
+EOF
+}
+post_upgrade() { post_install; }

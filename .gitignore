@@ -1,0 +1,5 @@
+# makepkg build artifacts (when building under packaging/aur/)
+packaging/aur/src/
+packaging/aur/pkg/
+*.pkg.tar.*
+*.tar.gz

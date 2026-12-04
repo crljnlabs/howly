@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/allfiles;
+Actions=howlySend;
+X-KDE-Priority=TopLevel
+
+[Desktop Action howlySend]
+Name=Send via AirDrop (howly)
+Icon=preferences-system-network
+Exec=howly-drop --gui %F
