@@ -1,0 +1,40 @@
+pkgbase = howly
+	pkgdesc = Share files with nearby Apple devices from Linux, built on owly. Not affiliated with Apple.
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/crljnlabs/howly
+	arch = any
+	license = MIT
+	source = howly-0.1.0.tar.gz::https://github.com/crljnlabs/howly/archive/refs/tags/v0.1.0.tar.gz
+	sha256sums = 7250194e918ca5a0aed0b86749fb912a4b34e3c0b9c5987b0fbb984fdbc9c28b
+
+pkgname = howly
+	pkgdesc = Receiver service, the 'howly-drop' send CLI and the share window (desktop-agnostic). Not affiliated with Apple.
+	install = howly.install
+	depends = owly>=0.5.0
+	depends = libnotify
+	optdepends = pyside6: the graphical share window (right-click menu)
+	optdepends = kdialog: native KDE dialogs for the text prompt
+	optdepends = zenity: GTK dialogs/progress as a fallback without pyside6
+	optdepends = wl-clipboard: clipboard send/receive on Wayland
+	optdepends = xclip: clipboard send/receive on X11
+	optdepends = qt6-imageformats: send pictures as WebP
+	optdepends = kimageformats: send pictures as HEIC/AVIF, open HEIC (with libheif, libavif)
+	optdepends = libheif: HEIC support for kimageformats
+	optdepends = libavif: AVIF support for kimageformats
+	optdepends = pandoc-cli: send text and Markdown as a Word document
+	optdepends = qt6-webengine: send a link or a web page as PDF
+	optdepends = ffmpeg: send videos as MP4 or audio only
+	optdepends = howly-kde: Dolphin right-click menu
+	optdepends = howly-gnome: Nautilus right-click menu
+	backup = etc/howly/howly.conf
+
+pkgname = howly-kde
+	pkgdesc = KDE/Dolphin 'Send to nearby device' right-click menu for howly.
+	depends = howly
+	depends = pyside6
+
+pkgname = howly-gnome
+	pkgdesc = GNOME/Nautilus 'Send to nearby device' right-click menu for howly (experimental).
+	depends = howly
+	depends = python-nautilus

@@ -8,7 +8,7 @@ arch=('any')
 url="https://github.com/crljnlabs/howly"
 license=('MIT')
 source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('7250194e918ca5a0aed0b86749fb912a4b34e3c0b9c5987b0fbb984fdbc9c28b')
 
 package_howly() {
   pkgdesc="Receiver service, the 'howly-drop' send CLI and the share window (desktop-agnostic). Not affiliated with Apple."
