@@ -155,7 +155,11 @@ notify_held() {   # clipboard-only item: "copied" notification with a Save butto
 # it as a job (progress bar, speed, file count); elsewhere a notification shows
 # the percentage in its text.
 RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}/howly-$UID"; mkdir -p "$RUN_DIR"
-RX_STATE="$RUN_DIR/rx-state"     # line 1: offered bytes, 2: offered files, 3: label
+# One state file per offer, $RUN_DIR/rx-<n>: line 1 offered bytes, 2 offered
+# files, 3 label, then one offered name per line. The watcher of an offer
+# writes the staging folder it follows to rx-<n>.stage, so two transfers at
+# once never follow the same folder.
+rm -f "$RUN_DIR"/rx-* 2>/dev/null
 PROGRESS=""
 for _p in "$(dirname "$(readlink -f "$0")")/howly-progress" \
           "$HOME/.local/lib/howly/howly-progress" /usr/lib/howly/howly-progress; do
@@ -173,12 +177,28 @@ progress_open() {   # print the new notification's id
   notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" -p -t 0 -h int:value:0 \
     "Receiving from $1" "$2" 2>/dev/null || true
 }
-progress_watch() {   # runs in the background until killed
-  local nid="$1" sender="$2" last="" total nfiles label stage size pct
+find_stage() {   # find_stage STATE: the staging folder of this offer, or nothing
+  local state="$1" d n claimed names newest=""
+  names="$(tail -n +4 "$state" 2>/dev/null)"
+  for d in $(ls -dt "$recv_dir"/.owly-staging-* 2>/dev/null); do
+    claimed=0
+    for n in "$RUN_DIR"/rx-*.stage; do
+      [[ -f "$n" && "$n" != "$state.stage" && "$(cat "$n")" == "$d" ]] && claimed=1
+    done
+    (( claimed )) && continue
+    while IFS= read -r n; do   # a file we were offered is in it: ours
+      [[ -n "$n" ]] && find "$d" -type f -name "$n" -print -quit 2>/dev/null | grep -q . && { echo "$d"; return; }
+    done <<<"$names"
+    [[ -n "$newest" ]] || newest="$d"
+  done
+  echo "$newest"
+}
+progress_watch() {   # progress_watch NID SENDER STATE: runs until killed
+  local nid="$1" sender="$2" state="$3" last="" total nfiles label stage="" size pct
   while sleep 0.7; do
-    { read -r total; read -r nfiles; read -r label; } < "$RX_STATE" 2>/dev/null || continue
+    { read -r total; read -r nfiles; read -r label; } < "$state" 2>/dev/null || continue
     [[ "$total" =~ ^[0-9]+$ ]] && (( total > 0 )) || continue
-    stage="$(ls -dt "$recv_dir"/.owly-staging-* 2>/dev/null | head -n1)"
+    [[ -n "$stage" && -d "$stage" ]] || { stage="$(find_stage "$state")"; [[ -n "$stage" ]] && echo "$stage" > "$state.stage"; }
     [[ -n "$stage" ]] || continue
     size="$(find "$stage" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')"
     pct=$(( size * 100 / total )); (( pct > 99 )) && pct=99
@@ -297,54 +317,98 @@ notify "Ready" "Nearby devices see this computer as \"$NAME\"."
 #   transfer failed: <reason>
 # So act on the path line, never on the offer: the offer arrives seconds before
 # the file exists, and its name may differ from the saved one.
+offer_of() {   # offer_of PATH: the active offer this received file belongs to
+  local base k n
+  base="$(basename "$1")"
+  base="$(sed -E 's/ \([0-9]+\)(\.[^.]*)?$/\1/' <<<"$base")"   # "IMG (1).PNG" -> "IMG.PNG"
+  for (( k = last_offer; k >= 1; k-- )); do
+    [[ -n "${OACTIVE[$k]:-}" ]] || continue
+    while IFS= read -r n; do
+      [[ "$n" == "$base" ]] && { echo "$k"; return; }
+    done < <(tail -n +4 "$RUN_DIR/rx-$k" 2>/dev/null)
+  done
+  for (( k = last_offer; k >= 1; k-- )); do [[ -n "${OACTIVE[$k]:-}" ]] && { echo "$k"; return; }; done
+  echo "$last_offer"
+}
+stop_watch() {   # stop_watch K: end the progress display of offer K
+  local k="$1"
+  [[ -n "${OMON[$k]:-}" ]] && { kill "${OMON[$k]}" 2>/dev/null; wait "${OMON[$k]}" 2>/dev/null; OMON[$k]=""; }
+}
+end_offer() {   # end_offer K: forget offer K
+  local k="$1"
+  stop_watch "$k"; unset "OACTIVE[$k]"
+  rm -f "$RUN_DIR/rx-$k" "$RUN_DIR/rx-$k.stage"
+}
+
 while kill -0 "$RADIO_PID" 2>/dev/null; do
-  sender="iPhone"; nid=""; mon=""; n_items=0; total=0; first=""
+  declare -A OSENDER=() ONID=() OMON=() OACTIVE=() OITEMS=() OTOTAL=() OFIRST=() ODONE=()
+  last_offer=0; sender="iPhone"
   stdbuf -oL owly receive --dir "$recv_dir" --name "$NAME" --accept 2>&1 | while IFS= read -r line; do
     case "$line" in
-      *"wants to send:"*)
+      *"wants to send:"*)   # a new offer; several can run at once
         sender="$(sed -E 's/^"([^"]+)".*/\1/' <<<"$line")"
         remember "$sender"
-        n_items=0; total=0; first=""
+        k=$((last_offer + 1)); last_offer=$k
+        OSENDER[$k]="$sender"; OACTIVE[$k]=1; OITEMS[$k]=0; OTOTAL[$k]=0; OFIRST[$k]=""; ODONE[$k]=0
+        ONID[$k]=""; OMON[$k]=""
+        : > "$RUN_DIR/rx-$k"; names_k=""
         ;;
       '  "http://'*|'  "https://'*)   # an offered link: nothing to show progress for
         ;;
-      '  "'*)   # an offered item: open (first) or update this transfer's notification
+      '  "'*)   # an offered item: open or update this offer's progress display
+        k=$last_offer; (( k > 0 )) || continue
         f="$(sed -E 's/^\s*"([^"]+)".*/\1/' <<<"$line")"
         sz="$(sed -nE 's/.* ([0-9]+) bytes$/\1/p' <<<"$line")"
-        n_items=$((n_items + 1)); total=$((total + ${sz:-0}))
-        [[ -n "$first" ]] || first="$f"
-        label="$first"; (( n_items > 1 )) && label="$first + $((n_items - 1)) more"
-        printf '%s\n%s\n%s\n' "$total" "$n_items" "$label" > "$RX_STATE"
+        OITEMS[$k]=$(( OITEMS[$k] + 1 )); OTOTAL[$k]=$(( OTOTAL[$k] + ${sz:-0} ))
+        [[ -n "${OFIRST[$k]}" ]] || OFIRST[$k]="$f"
+        label="${OFIRST[$k]}"; (( OITEMS[$k] > 1 )) && label="$label + $(( OITEMS[$k] - 1 )) more"
+        names_k+="$(basename "$f")"$'\n'
+        printf '%s\n%s\n%s\n%s' "${OTOTAL[$k]}" "${OITEMS[$k]}" "$label" "$names_k" > "$RUN_DIR/rx-$k"
         if (( USE_JOBS )); then
-          [[ -n "$mon" ]] || { "$PROGRESS" "$recv_dir" "$RX_STATE" "$sender" & mon=$!; }
-        elif [[ -z "$nid" ]]; then
-          nid="$(progress_open "$sender" "$label")"
-          [[ -n "$nid" ]] && { progress_watch "$nid" "$sender" & mon=$!; }
+          [[ -n "${OMON[$k]}" ]] || { "$PROGRESS" "$recv_dir" "$RUN_DIR/rx-$k" "${OSENDER[$k]}" & OMON[$k]=$!; }
+        elif [[ -z "${ONID[$k]}" ]]; then
+          ONID[$k]="$(progress_open "${OSENDER[$k]}" "$label")"
+          [[ -n "${ONID[$k]}" ]] && { progress_watch "${ONID[$k]}" "${OSENDER[$k]}" "$RUN_DIR/rx-$k" & OMON[$k]=$!; }
         fi
         ;;
       /*)       # a finished item, by its real path
         [[ -e "$line" ]] || continue
-        [[ -n "$mon" ]] && { kill "$mon" 2>/dev/null; wait "$mon" 2>/dev/null; mon=""; }
+        k="$(offer_of "$line")"
+        stop_watch "$k"
         if [[ "$ACCEPT_MODE" == auto ]]; then
-          finish_file "$line" "$sender" "$nid" &
+          finish_file "$line" "${OSENDER[$k]:-$sender}" "${ONID[$k]:-}" &
         else
-          close_notification "$nid"
-          gate_file "$line" "$sender" &
+          close_notification "${ONID[$k]:-}"
+          gate_file "$line" "${OSENDER[$k]:-$sender}" &
         fi
-        nid=""   # later items of the same transfer get their own notification
+        ONID[$k]=""   # the other items of this offer get their own notification
+        ODONE[$k]=$(( ${ODONE[$k]:-0} + 1 ))
+        (( ODONE[$k] >= ${OITEMS[$k]:-0} )) && end_offer "$k"
         ;;
       '"http://'*|'"https://'*)
-        notify_link "$(sed -E 's/^"(.*)"$/\1/' <<<"$line")" "$sender" &
+        notify_link "$(sed -E 's/^"(.*)"$/\1/' <<<"$line")" "${OSENDER[$last_offer]:-$sender}" &
+        (( last_offer > 0 )) && end_offer "$last_offer"
         ;;
-      "transfer failed:"*)
-        [[ -n "$mon" ]] && { kill "$mon" 2>/dev/null; mon=""; }
-        notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" ${nid:+-r "$nid"} \
-          "Transfer from $sender failed" "$(friendly_error "${line#transfer failed: }" "$sender")" 2>/dev/null || true
-        nid=""
+      "transfer failed:"*)   # owly doesn't say which offer: the one whose folder is gone
+        k=""
+        for (( j = 1; j <= last_offer; j++ )); do
+          [[ -n "${OACTIVE[$j]:-}" ]] || continue
+          st="$(cat "$RUN_DIR/rx-$j.stage" 2>/dev/null)"
+          if [[ -z "$st" || ! -d "$st" ]]; then k=$j; [[ -n "$st" ]] && break; fi
+        done
+        [[ -n "$k" ]] || k=$last_offer
+        stop_watch "$k"
+        notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" ${ONID[$k]:+-r "${ONID[$k]}"} \
+          "Transfer from ${OSENDER[$k]:-$sender} failed" \
+          "$(friendly_error "${line#transfer failed: }" "${OSENDER[$k]:-$sender}")" 2>/dev/null || true
+        end_offer "$k"
         ;;
-      "the request was withdrawn"*)
-        [[ -n "$mon" ]] && { kill "$mon" 2>/dev/null; mon=""; }
-        close_notification "$nid"; nid=""
+      "the request was withdrawn"*)   # before any data: the newest offer without a folder
+        k=$last_offer
+        for (( j = last_offer; j >= 1; j-- )); do
+          [[ -n "${OACTIVE[$j]:-}" && ! -s "$RUN_DIR/rx-$j.stage" ]] && { k=$j; break; }
+        done
+        stop_watch "$k"; close_notification "${ONID[$k]:-}"; end_offer "$k"
         ;;
     esac
   done

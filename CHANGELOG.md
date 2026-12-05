@@ -6,6 +6,9 @@
   ("2 of 3"), the same view Dolphin uses for copies. Other desktops keep the
   percentage in the notification.
 - With several files, the notification now names the file being received.
+- Several transfers at once, from one or more devices, each get their own
+  progress display and their own "Received" or "failed" notification with the
+  right sender.
 
 ## 0.1.0 (2026-12-05)
 

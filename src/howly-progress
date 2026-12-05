@@ -10,7 +10,10 @@ connection that asked for it, so this runs for the whole transfer:
 
 DIR is owly's --dir; owly writes an upload into DIR/.owly-staging-* and moves
 the files out only when all have arrived. STATE is written by howly-receive:
-line 1 the offered bytes, line 2 the number of offered files.
+line 1 the offered bytes, line 2 the number of offered files, line 3 a label,
+then one offered name per line. With several transfers at once, each watcher
+follows the staging folder holding its own files and notes it in STATE.stage,
+so no two watchers follow the same folder.
 
 On SIGTERM the job ends quietly (it is "transient", so Plasma removes it without
 a "finished" notice); howly-receive then shows its own "Received" notification.
@@ -39,16 +42,44 @@ def ok(reply):
     return reply.type() == QDBusMessage.MessageType.ReplyMessage
 
 
-def staging_info(recv_dir):
-    """(bytes so far, files started, name of the file being written)"""
+def claimed_by_others(state):
+    run_dir = os.path.dirname(state)
+    taken = set()
+    for n in os.listdir(run_dir):
+        p = os.path.join(run_dir, n)
+        if n.startswith("rx-") and n.endswith(".stage") and p != state + ".stage":
+            try:
+                taken.add(open(p).read().strip())
+            except OSError:
+                pass
+    return taken
+
+
+def find_stage(recv_dir, state, names):
+    """The staging folder of this transfer: one holding a file we were offered,
+    else the newest one no other watcher follows."""
     try:
         stages = [os.path.join(recv_dir, n) for n in os.listdir(recv_dir)
                   if n.startswith(".owly-staging-")]
     except OSError:
-        return 0, 0, ""
-    if not stages:
-        return 0, 0, ""
-    stage = max(stages, key=lambda p: os.stat(p).st_mtime)
+        return ""
+    taken = claimed_by_others(state)
+    free = []
+    for d in stages:
+        if d in taken:
+            continue
+        try:
+            free.append((os.stat(d).st_mtime, d))
+        except OSError:
+            continue
+        for _root, _dirs, files in os.walk(d):
+            if names.intersection(files):
+                return d
+    return max(free)[1] if free else ""
+
+
+def staging_info(stage):
+    """(bytes so far, files started, name of the file being written)"""
     size, count, newest, newest_t = 0, 0, "", -1.0
     for root, _dirs, files in os.walk(stage):
         for f in files:
@@ -66,11 +97,13 @@ def staging_info(recv_dir):
 def read_state(path):
     try:
         with open(path) as fh:
-            total = int(fh.readline().strip() or 0)
-            files = int(fh.readline().strip() or 0)
-        return total, files
-    except (OSError, ValueError):
-        return 0, 0
+            lines = fh.read().split("\n")
+        total = int(lines[0].strip() or 0)
+        files = int(lines[1].strip() or 0) if len(lines) > 1 else 0
+        names = {n for n in lines[3:] if n}
+        return total, files, names
+    except (OSError, ValueError, IndexError):
+        return 0, 0, set()
 
 
 def main():
@@ -113,10 +146,18 @@ def main():
             "descriptionLabel1": "From", "descriptionValue1": sender,
             "destUrl": "file://" + os.path.abspath(recv_dir)})
 
-    last_size, last_t, speed, last_sent = 0, time.monotonic(), 0.0, None
+    last_size, last_t, speed, last_sent, stage = 0, time.monotonic(), 0.0, None, ""
     while True:
-        total, nfiles = read_state(state)
-        size, started, current = staging_info(recv_dir)
+        total, nfiles, names = read_state(state)
+        if not stage or not os.path.isdir(stage):
+            stage = find_stage(recv_dir, state, names)
+            if stage:
+                try:
+                    with open(state + ".stage", "w") as fh:
+                        fh.write(stage)
+                except OSError:
+                    pass
+        size, started, current = staging_info(stage) if stage else (0, 0, "")
         now = time.monotonic()
         if size >= last_size and now > last_t:
             rate = (size - last_size) / (now - last_t)
