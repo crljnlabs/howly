@@ -55,9 +55,10 @@ def claimed_by_others(state):
     return taken
 
 
-def find_stage(recv_dir, state, names):
+def find_stage(recv_dir, state, names, since):
     """The staging folder of this transfer: one holding a file we were offered,
-    else the newest one no other watcher follows."""
+    else the newest one no other watcher follows. Folders older than the offer
+    are leftovers of an aborted transfer and never ours."""
     try:
         stages = [os.path.join(recv_dir, n) for n in os.listdir(recv_dir)
                   if n.startswith(".owly-staging-")]
@@ -69,9 +70,12 @@ def find_stage(recv_dir, state, names):
         if d in taken:
             continue
         try:
-            free.append((os.stat(d).st_mtime, d))
+            mtime = os.stat(d).st_mtime
         except OSError:
             continue
+        if mtime < since:
+            continue
+        free.append((mtime, d))
         for _root, _dirs, files in os.walk(d):
             if names.intersection(files):
                 return d
@@ -147,10 +151,14 @@ def main():
             "destUrl": "file://" + os.path.abspath(recv_dir)})
 
     last_size, last_t, speed, last_sent, stage = 0, time.monotonic(), 0.0, None, ""
+    try:
+        since = os.stat(state).st_mtime - 5   # the offer's time
+    except OSError:
+        since = time.time() - 5
     while True:
         total, nfiles, names = read_state(state)
         if not stage or not os.path.isdir(stage):
-            stage = find_stage(recv_dir, state, names)
+            stage = find_stage(recv_dir, state, names, since)
             if stage:
                 try:
                     with open(state + ".stage", "w") as fh:

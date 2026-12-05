@@ -186,6 +186,7 @@ find_stage() {   # find_stage STATE: the staging folder of this offer, or nothin
       [[ -f "$n" && "$n" != "$state.stage" && "$(cat "$n")" == "$d" ]] && claimed=1
     done
     (( claimed )) && continue
+    [[ "$d" -ot "$state" ]] && continue   # older than the offer: an aborted leftover
     while IFS= read -r n; do   # a file we were offered is in it: ours
       [[ -n "$n" ]] && find "$d" -type f -name "$n" -print -quit 2>/dev/null | grep -q . && { echo "$d"; return; }
     done <<<"$names"
