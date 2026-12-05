@@ -1,4 +1,4 @@
-# howly-nautilus.py — Nautilus right-click entry "Send via AirDrop (howly)".
+# howly-nautilus.py — Nautilus right-click entry "Send to nearby device (howly)".
 #
 # EXPERIMENTAL / untested by the author (developed and tested on KDE only).
 # Needs python-nautilus (the "nautilus-python" bindings). Installed by the
@@ -28,7 +28,7 @@ class HowlySendExtension(GObject.GObject, Nautilus.MenuProvider):
             return []
         item = Nautilus.MenuItem(
             name="Howly::Send",
-            label="Send via AirDrop (howly)",
+            label="Send to nearby device (howly)",
             tip="Send these files to an Apple device",
         )
         item.connect("activate", self._send, files)

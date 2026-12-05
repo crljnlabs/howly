@@ -5,6 +5,6 @@ Actions=howlySend;
 X-KDE-Priority=TopLevel
 
 [Desktop Action howlySend]
-Name=Send via AirDrop (howly)
-Icon=preferences-system-network
+Name=Send to nearby device (howly)
+Icon=howly
 Exec=howly-drop --gui %F

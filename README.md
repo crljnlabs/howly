@@ -1,13 +1,17 @@
 # howly
 
-**AirDrop-compatible file sharing for Linux**, built on top of
+**Share files between Linux and nearby iPhones, iPads and Macs**, built on top of
 [owly](https://github.com/t4t5/owly). It gives you:
 
 - a **background receiver** that drops incoming files into `~/Downloads` and
-  shows a **desktop notification** for each one;
-- a **`howly-drop`** command that lists nearby devices, remembers the ones you
-  recently used, and shows a **progress bar** while sending;
-- a **right-click → Send** entry for **Dolphin** (KDE) and **Nautilus** (GNOME).
+  shows **one notification per transfer** with live progress, then
+  **Open** / **Show folder** (photos get a preview);
+- a **share window** for the file manager: nearby devices appear as they
+  answer, click one to send, a ring shows the progress;
+- a **`howly-drop`** command with a live picker (↑/↓ + Enter while it is still
+  searching), a progress bar, and a memory of recently used devices;
+- a **right-click → Send to nearby device** entry for **Dolphin** (KDE) and
+  **Nautilus** (GNOME).
 
 > **Not affiliated with or endorsed by Apple.** "AirDrop" is a trademark of
 > Apple Inc.; it is used here only to describe interoperability. howly contains
@@ -20,8 +24,8 @@ One repo, three packages:
 
 | Package | What it is | Needs |
 |---|---|---|
-| `howly` | the receiver service + `howly-drop` CLI (desktop-agnostic) | `owly`, `libnotify` |
-| `howly-kde` | Dolphin right-click menu | `howly` |
+| `howly` | the receiver service, `howly-drop` CLI and share window (desktop-agnostic) | `owly`, `libnotify` (+ `pyside6` for the window) |
+| `howly-kde` | Dolphin right-click menu | `howly`, `pyside6` |
 | `howly-gnome` | Nautilus right-click menu (**experimental**) | `howly`, `python-nautilus` |
 
 ## What it needs
@@ -57,22 +61,28 @@ Uninstall: `./install.sh uninstall`
 ## Use
 
 **Receive** — runs automatically after install/login; files go to `~/Downloads`,
-with a notification per file. `systemctl --user status howly.service` to check.
+with one notification per transfer (progress, then Open / Show folder).
+`systemctl --user status howly.service` to check.
 
 **Send**
 ```bash
-howly-drop photo.png             # pick a device (recently used ones first)
+howly-drop photo.png             # live picker: ↑/↓ + Enter, devices appear as they answer
 howly-drop -r photo.png          # resend to the last device, no prompt
 howly-drop --to "Mein iPhone" a b
 howly-drop --clipboard           # send the clipboard (as a link if it's a URL, else as text)
 howly-drop --list                # show who is nearby + recently used
 ```
-…or right-click a file → **Send via AirDrop (howly)** (Dolphin, or Nautilus →
+…or right-click a file → **Send to nearby device (howly)** (Dolphin, or Nautilus →
 Scripts).
 
 howly remembers devices you successfully send to or receive from for ~10 minutes,
 so repeat transfers skip the picker (`-r`, or they appear first in the list).
 On the Apple device set AirDrop to **"Everyone for 10 Minutes"** and keep it awake.
+**"Contacts Only" can't work:** an iPhone in that mode only answers senders that
+carry an identity Apple signed for their Apple ID, which a Linux computer can't
+get (owly's `docs/SPEC.md`, §7). Sending *from* the iPhone to Linux should not
+be affected, since that setting decides who may send *to* the iPhone (not yet
+verified on a device).
 
 ## Clipboard & configuration
 
@@ -90,14 +100,14 @@ Received **images** can also go to the clipboard — `IMAGE_ACTION=clipboard`
 (clipboard only), `clipboard_and_file` (both), or `ask`. Received-file
 notifications have **Open** and **Show folder** buttons.
 
-The same config sets `AIRDROP_DIR` (download folder) and `AIRDROP_NAME` (the name
+The same config sets `HOWLY_DIR` (download folder) and `HOWLY_NAME` (the name
 others see). Clipboard support needs **wl-clipboard** (Wayland) or **xclip/xsel**
 (X11) and a running display — on a true headless server use `…_ACTION=file`.
 
 ## Why a `.desktop` file?
 
 The right-click entry is not a program — it is a small descriptor that tells the
-file manager *"show an action called ‘Send via AirDrop’, and run `howly-drop`
+file manager *"show an action called ‘Send to nearby device’, and run `howly-drop`
 when it's clicked"*. KDE calls these KIO ServiceMenus (`.desktop`); GNOME uses
 Nautilus scripts or a `nautilus-python` extension. That's all `howly-kde` /
 `howly-gnome` ship.

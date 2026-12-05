@@ -1,0 +1,351 @@
+#!/usr/bin/env python3
+"""howly-share — the graphical share window (PySide6 + QML).
+
+Started by `howly-drop --gui` (Dolphin/Nautilus right-click). Nearby devices
+appear while the search runs; clicking one sends right away, with a progress
+ring around it. Clicking outside closes the window, except during a transfer.
+
+    howly-share FILE...              pick a device, then send the files
+    howly-share --url URL            send a link
+    howly-share --to NAME FILE...    send straight to NAME
+    howly-share --cleanup DIR ...    remove DIR (a temporary payload) on exit
+
+It drives the owly CLI and parses what owly 0.5.0 prints
+(owly-cli/src/airdrop.rs):
+    browse:  <service-id> "<Name>" (<addr>)            one line per receiver
+    send:    looking for … / sending to … / accepted / \\r<sent> / <total> bytes
+             then delivered | declined | failed: <reason>   (exit 0 | 1 | 2)
+"""
+import argparse
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QProcess, QTimer, QUrl, Signal, Slot, QMimeDatabase, QSize
+from PySide6.QtGui import QGuiApplication, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPixmap, QColor
+from PySide6.QtCore import Qt, QRectF
+from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickImageProvider
+
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "howly"
+RECENT = CACHE / "recent"
+RECENT_WINDOW = 600          # seconds a device counts as "recent" (same as howly-drop)
+BROWSE_SECONDS = 60
+
+BROWSE_LINE = re.compile(r'^\S+\s+"((?:[^"\\]|\\.)*)"')
+PROGRESS = re.compile(r'^(\d+) / (\d+) bytes$')
+
+
+def unescape(s):   # undo Rust's {:?} escaping of a name
+    s = re.sub(r'\\u\{([0-9a-fA-F]+)\}', lambda m: chr(int(m.group(1), 16)), s)
+    return s.replace('\\"', '"').replace("\\'", "'").replace('\\\\', '\\')
+
+
+def kind_of(name):   # owly browse gives no model; guess from the name
+    n = name.lower()
+    if "iphone" in n or "ipod" in n:
+        return "phone"
+    if "ipad" in n:
+        return "tablet"
+    if "macbook" in n:
+        return "laptop"
+    if "imac" in n or "mac mini" in n or "mac studio" in n or "mac pro" in n:
+        return "desktop"
+    if "mac" in n:
+        return "laptop"
+    return "other"
+
+
+def human(n):
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+
+
+def recent_names():
+    try:
+        now = time.time()
+        out = []
+        for line in RECENT.read_text().splitlines():
+            ts, _, name = line.partition("\t")
+            if name and ts.isdigit() and int(ts) + RECENT_WINDOW >= now and name not in out:
+                out.append(name)
+        return out
+    except OSError:
+        return []
+
+
+def remember(name):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    try:
+        old = [l for l in RECENT.read_text().splitlines() if l.partition("\t")[2] != name]
+    except OSError:
+        old = []
+    lines = [f"{int(time.time())}\t{name}"] + old
+    tmp = RECENT.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines[:50]) + "\n")
+    tmp.replace(RECENT)
+
+
+class ThemeIcons(QQuickImageProvider):
+    """image://icon/<name> → the desktop icon theme's icon (mime types, fallbacks)."""
+
+    def __init__(self):
+        super().__init__(QQuickImageProvider.ImageType.Pixmap)
+
+    def requestPixmap(self, name, size, requested):
+        side = max(requested.width(), requested.height(), 64)
+        icon = QIcon.fromTheme(name, QIcon.fromTheme("text-x-generic"))
+        pm = icon.pixmap(QSize(side, side))
+        if pm.isNull():                       # no icon theme (e.g. headless): blank
+            pm = QPixmap(side, side)
+            pm.fill(QColor(0, 0, 0, 0))
+        if size is not None:
+            size.setWidth(pm.width())
+            size.setHeight(pm.height())
+        return pm
+
+
+class Thumbnail(QQuickImageProvider):
+    """image://thumb/x → the shared picture, cropped square with rounded corners.
+    Drawn here with QPainter so it needs no GPU shader effect."""
+
+    def __init__(self, path):
+        super().__init__(QQuickImageProvider.ImageType.Image)
+        self.path = path
+
+    def requestImage(self, _id, size, requested):
+        side = max(requested.width(), requested.height(), 52) or 156
+        reader = QImageReader(self.path)
+        reader.setAutoTransform(True)
+        src = reader.size()
+        if src.isValid() and src.width() > 0 and src.height() > 0:
+            k = side / min(src.width(), src.height())
+            reader.setScaledSize(QSize(max(side, round(src.width() * k)), max(side, round(src.height() * k))))
+        img = reader.read()
+        out = QImage(side, side, QImage.Format.Format_ARGB32_Premultiplied)
+        out.fill(Qt.GlobalColor.transparent)
+        if not img.isNull():
+            p = QPainter(out)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            clip = QPainterPath()
+            clip.addRoundedRect(QRectF(0, 0, side, side), side * 0.23, side * 0.23)
+            p.setClipPath(clip)
+            p.drawImage((side - img.width()) // 2, (side - img.height()) // 2, img)
+            p.end()
+        if size is not None:
+            size.setWidth(side)
+            size.setHeight(side)
+        return out
+
+
+class Backend(QObject):
+    deviceFound = Signal(str, str, bool)          # name, kind, seen nearby
+    searchingChanged = Signal(bool)
+    sendUpdate = Signal(str, str, float, str)     # name, state, progress 0..1, detail
+
+    def __init__(self, payload, target):
+        super().__init__()
+        self.payload = payload        # args for owly send after --to NAME
+        self.target = target
+        self.browse = None
+        self.sender = None
+        self.sending_to = ""
+        self.buf = ""
+        self.fail_detail = ""
+        self.state = ""
+
+    # --- search ---------------------------------------------------------------
+    @Slot()
+    def start(self):
+        for name in recent_names():
+            self.deviceFound.emit(name, kind_of(name), False)
+        if self.target:
+            self.deviceFound.emit(self.target, kind_of(self.target), False)
+            self.send(self.target)
+        else:
+            self.search()
+
+    @Slot()
+    def search(self):
+        if self.browse or self.sender:
+            return
+        p = QProcess(self)
+        p.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
+        p.readyReadStandardOutput.connect(self._browse_output)
+        p.finished.connect(self._browse_done)
+        self.browse = p
+        p.start("owly", ["browse", "--seconds", str(BROWSE_SECONDS)])
+        self.searchingChanged.emit(True)
+
+    def _browse_output(self):
+        data = bytes(self.browse.readAllStandardOutput()).decode("utf-8", "replace")
+        for line in data.splitlines():
+            m = BROWSE_LINE.match(line.strip())
+            if m:
+                name = unescape(m.group(1)).strip()
+                self.deviceFound.emit(name, kind_of(name), True)
+
+    def _browse_done(self, *_):
+        self.browse = None
+        self.searchingChanged.emit(False)
+
+    def _stop_search(self):
+        if self.browse:
+            self.browse.finished.disconnect()
+            self.browse.kill()
+            self.browse.waitForFinished(1000)
+            self.browse = None
+            self.searchingChanged.emit(False)
+
+    # --- send -----------------------------------------------------------------
+    @Slot(str)
+    def send(self, name):
+        if self.sender:
+            return
+        self._stop_search()      # one radio user at a time keeps the card calm
+        self.sending_to, self.buf, self.fail_detail = name, "", ""
+        self._set("looking", 0.0, "")
+        p = QProcess(self)
+        p.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
+        p.readyReadStandardOutput.connect(self._send_output)
+        p.finished.connect(self._send_done)
+        self.sender = p
+        p.start("owly", ["send", "--to", name, *self.payload])
+
+    def _set(self, state, progress, detail):
+        self.state = state
+        self.sendUpdate.emit(self.sending_to, state, progress, detail)
+
+    def _send_output(self):
+        self.buf += bytes(self.sender.readAllStandardOutput()).decode("utf-8", "replace")
+        parts = re.split(r"[\r\n]", self.buf)
+        self.buf = parts.pop()            # unterminated tail (progress redraws with \r)
+        for line in parts + [self.buf]:
+            self._handle(line.strip())
+
+    def _handle(self, line):
+        if not line:
+            return
+        m = PROGRESS.match(line)
+        if m:
+            sent, total = int(m.group(1)), int(m.group(2))
+            frac = sent / total if total else 0.0
+            self._set("sending", frac, f"{human(sent)} of {human(total)}")
+        elif line.startswith("looking for"):
+            self._set("looking", 0.0, "")
+        elif line.startswith("sending to"):
+            self._set("asking", 0.0, "")
+        elif line == "accepted":
+            self._set("sending", 0.0, "")
+        elif line.startswith("failed:"):
+            self.fail_detail = line[len("failed:"):].strip()
+        elif line.lower().startswith("error") or "no AWDL peer" in line:
+            self.fail_detail = line
+
+    def _send_done(self, code, _status):
+        self.sender = None
+        name = self.sending_to
+        if code == 0:
+            remember(name)
+            self._set("done", 1.0, "")
+        elif code == 1:
+            self._set("declined", 0.0, "")
+        else:
+            detail = self.fail_detail or "No answer"
+            if "no AWDL peer" in detail or "answered" in detail:
+                detail = "Didn't answer"
+            self._set("failed", 0.0, detail)
+
+    @Slot()
+    def cancel(self):
+        self._stop_search()
+        if self.sender:
+            self.sender.finished.disconnect()
+            self.sender.kill()
+            self.sender.waitForFinished(1000)
+            self.sender = None
+
+
+def payload_info(files, url):
+    """title, subtitle, thumbnail URL (images) and theme icon for the header."""
+    if url:
+        host = QUrl(url).host() or url
+        return host, url, "", "internet-web-browser"
+    total = sum(os.path.getsize(f) for f in files)
+    if len(files) > 1:
+        return f"{len(files)} files", human(total), "", "folder-documents"
+    f = files[0]
+    mime = QMimeDatabase().mimeTypeForFile(f)
+    thumb = os.path.abspath(f) \
+        if mime.name().startswith("image/") and QImageReader(f).canRead() else ""
+    return os.path.basename(f), f"{mime.comment()} · {human(total)}", thumb, mime.iconName()
+
+
+def main():
+    ap = argparse.ArgumentParser(description="howly share window")
+    ap.add_argument("files", nargs="*")
+    ap.add_argument("--url")
+    ap.add_argument("--to", default="")
+    ap.add_argument("--cleanup")
+    a = ap.parse_args()
+    if not a.files and not a.url:
+        ap.error("give files or --url")
+    files = [os.path.abspath(f) for f in a.files]
+    payload = ["--url", a.url] if a.url else files
+
+    QGuiApplication.setApplicationName("howly")
+    QGuiApplication.setDesktopFileName("howly")
+    app = QGuiApplication(sys.argv[:1])
+    app.setWindowIcon(QIcon.fromTheme("howly"))
+    win_color = app.palette().window().color()
+    dark = win_color.lightness() < 128
+    theme = os.environ.get("HOWLY_THEME", "").lower()     # override: dark | light
+    if theme in ("dark", "light"):
+        dark = theme == "dark"
+
+    title, subtitle, thumb, icon = payload_info(files, a.url)
+    backend = Backend(payload, a.to)
+
+    engine = QQmlApplicationEngine()
+    engine.warnings.connect(lambda ws: [print("howly-share:", w.toString(), file=sys.stderr) for w in ws])
+    engine.addImageProvider("icon", ThemeIcons())
+    engine.addImageProvider("thumb", Thumbnail(thumb))
+    ctx = engine.rootContext()
+    ctx.setContextProperty("backend", backend)
+    ctx.setContextProperty("isDark", dark)
+    ctx.setContextProperty("payloadTitle", title)
+    ctx.setContextProperty("payloadSubtitle", subtitle)
+    ctx.setContextProperty("payloadThumb", thumb)
+    ctx.setContextProperty("payloadIcon", icon or "text-x-generic")
+    engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().with_name("howly-share.qml"))))
+    if not engine.rootObjects():
+        print("howly-share: could not load the window", file=sys.stderr)
+        return 1
+    QTimer.singleShot(0, backend.start)
+
+    # Test hook: HOWLY_SHARE_SNAPSHOT=/path.png:SECONDS saves a picture and quits.
+    snap = os.environ.get("HOWLY_SHARE_SNAPSHOT")
+    if snap:
+        path, _, secs = snap.rpartition(":")
+        win = engine.rootObjects()[0]
+
+        def shoot():
+            win.grabWindow().save(path)
+            app.quit()
+        QTimer.singleShot(int(float(secs) * 1000), shoot)
+
+    rc = app.exec()
+    backend.cancel()
+    if a.cleanup:
+        shutil.rmtree(a.cleanup, ignore_errors=True)
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

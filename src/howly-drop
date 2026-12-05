@@ -1,23 +1,25 @@
 #!/usr/bin/env bash
-# howly-drop — send files to Apple devices over AirDrop (via owly), with a
-# device picker, a progress bar, and a short memory of recent devices.
+# howly-drop — send files or links to nearby Apple devices (via owly), with a
+# live device picker, a progress bar, and a short memory of recent devices.
 #
-#   howly-drop photo.png              # pick a device (recently used ones first)
+#   howly-drop photo.png              # pick a device (↑/↓ + Enter), devices appear live
 #   howly-drop -r photo.png           # resend to the most recent device, no prompt
 #   howly-drop --to "Mein iPhone" a b # send straight to a named device
 #   howly-drop --clipboard            # send the clipboard (as text, or as a link if it is a URL)
-#   howly-drop --gui photo.png        # graphical picker + progress (used by file managers)
+#   howly-drop --gui photo.png        # graphical share window (used by file managers)
 #   howly-drop --list                 # just list who is nearby
-#
-# "AirDrop" is a trademark of Apple Inc.; used here only to describe compatibility.
 set -uo pipefail
 
-GUI=0; TARGET=""; LIST_ONLY=0; AGAIN=0; CLIPBOARD=0; BROWSE_SECONDS=8
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+GUI=0; TARGET=""; LIST_ONLY=0; AGAIN=0; CLIPBOARD=0
+LIST_SECONDS=8                     # --list / non-interactive search time
+LIVE_SECONDS=60                    # interactive picker keeps searching this long
 URL_MODE=0; URL=""; CLIP_TMPDIR=""
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
 RECENT="$CACHE_DIR/recent"
-RECENT_WINDOW=600                 # seconds a device stays "recent" (~10 min)
+RECENT_WINDOW=600                  # seconds a device stays "recent" (~10 min)
 TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
+HINT_EVERYONE="On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
 mkdir -p "$CACHE_DIR"
 
 owly_version_note() {   # warn (don't fail) if owly differs from the tested version
@@ -35,6 +37,7 @@ while [[ $# -gt 0 ]]; do
     --list) LIST_ONLY=1; shift;;
     -r|--again) AGAIN=1; shift;;
     --clipboard|--text) CLIPBOARD=1; shift;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0;;
     --) shift; while [[ $# -gt 0 ]]; do args+=("$1"); shift; done;;
     -*) echo "unknown option: $1" >&2; exit 2;;
     *) args+=("$1"); shift;;
@@ -43,7 +46,7 @@ done
 
 msg() {   # user feedback: notification in GUI mode, stderr otherwise
   if [[ $GUI -eq 1 ]] && command -v notify-send >/dev/null; then
-    notify-send -a howly "howly" "$1"
+    notify-send -a howly -i howly "howly" "$1"
   else
     echo "$1" >&2
   fi
@@ -75,65 +78,252 @@ ensure_radio() {   # awdl0 is kept up by howly.service; otherwise bring it up ou
     sleep 3
   fi
 }
+BROWSE_PID=""
 cleanup() {
-  [[ -n "${RADIO_PID:-}" ]] && kill "$RADIO_PID" 2>/dev/null || true
-  [[ -n "$CLIP_TMPDIR" ]] && rm -rf "$CLIP_TMPDIR" || true
+  [[ -n "$BROWSE_PID" ]] && kill "$BROWSE_PID" 2>/dev/null
+  [[ -n "${RADIO_PID:-}" ]] && kill "$RADIO_PID" 2>/dev/null
+  [[ -n "$CLIP_TMPDIR" ]] && rm -rf "$CLIP_TMPDIR"
+  [[ -t 2 ]] && printf '\033[?25h' >&2   # cursor back on
+  return 0
 }
 trap cleanup EXIT
+trap 'exit 130' INT TERM
 
 browse_names() {   # owly browse prints:  <service-id> "<Name>" (<addr>:port)
   sed -E '/^\s*$/d' "$1" | sed -E 's/^[^"]*"([^"]+)".*$/\1/; s/ +$//'
 }
-
-# Search for receivers for BROWSE_SECONDS and fill NEARBY. owly browse prints
-# each receiver the moment it answers, so show them live instead of a silent
-# wait: a spinner + countdown on a terminal (Enter stops early), a progress
-# bar in GUI mode (Cancel aborts howly-drop).
-discover() {
-  local out pid start left
-  out="$(mktemp "${TMPDIR:-/tmp}/howly-browse.XXXXXX")"
-  owly browse --seconds "$BROWSE_SECONDS" >"$out" 2>/dev/null &
-  pid=$!; start=$SECONDS
-
-  if [[ $GUI -eq 1 ]] && command -v zenity >/dev/null; then
-    { while kill -0 "$pid" 2>/dev/null; do
-        left=$(( BROWSE_SECONDS - (SECONDS - start) )); (( left < 0 )) && left=0
-        echo "# Looking for AirDrop devices … ${left}s   (found: $(browse_names "$out" | wc -l))"
-        echo $(( (SECONDS - start) * 100 / (BROWSE_SECONDS + 1) ))
-        sleep 0.5
-      done; echo 100; } \
-      | zenity --progress --title=howly --text="Looking for AirDrop devices …" \
-               --percentage=0 --auto-close 2>/dev/null
-    if [[ ${PIPESTATUS[1]} -ne 0 ]]; then   # Cancel pressed
-      kill "$pid" 2>/dev/null; rm -f "$out"; exit 0
-    fi
-  elif [[ -t 2 && -t 0 ]]; then
-    local spin='|/-\' i=0 shown=0 names key
-    echo "Looking for AirDrop devices (Enter = stop early) …" >&2
-    while kill -0 "$pid" 2>/dev/null; do
-      mapfile -t names < <(browse_names "$out")
-      while (( shown < ${#names[@]} )); do
-        printf '\r\033[K  found: %s\n' "${names[shown]}" >&2; shown=$((shown+1))
-      done
-      left=$(( BROWSE_SECONDS - (SECONDS - start) )); (( left < 0 )) && left=0
-      printf '\r\033[K  %s searching … %ds' "${spin:i++%4:1}" "$left" >&2
-      if read -rs -t 0.2 -n 1 key; then kill "$pid" 2>/dev/null; break; fi
-    done
-    printf '\r\033[K' >&2
-  fi
-  wait "$pid" 2>/dev/null
-  mapfile -t NEARBY < <(browse_names "$out")
-  rm -f "$out"
+start_browse() {   # $1 = seconds; sets BROWSE_OUT / BROWSE_PID
+  BROWSE_OUT="$(mktemp "${TMPDIR:-/tmp}/howly-browse.XXXXXX")"
+  owly browse --seconds "$1" >"$BROWSE_OUT" 2>/dev/null &
+  BROWSE_PID=$!
+}
+stop_browse() {
+  [[ -n "$BROWSE_PID" ]] && { kill "$BROWSE_PID" 2>/dev/null; wait "$BROWSE_PID" 2>/dev/null; }
+  BROWSE_PID=""
 }
 
+dev_icon() {   # a symbol for the device kind, guessed from its name (owly browse gives no model)
+  case "${1,,}" in
+    *iphone*|*ipad*|*ipod*) printf '📱' ;;
+    *mac*)                  printf '💻' ;;
+    *)                      printf '◌ ' ;;
+  esac
+}
+human() { numfmt --to=iec --suffix=B --format='%.1f' "$1" 2>/dev/null || printf '%s B' "$1"; }
+
+# ---------------------------------------------------------------------------
+# Interactive picker: devices appear the moment they answer; ↑/↓ (or j/k) to
+# move, Enter to send, 1–9 to pick directly, q/Esc to cancel. Recently used
+# devices are listed even before they answer, marked "not seen yet": an iPhone
+# set to "Contacts Only" never answers us (owly docs/SPEC.md BLE-3, ID-6).
+# ---------------------------------------------------------------------------
+pick_live() {
+  local -a recents seen list kinds
+  local sel_name="" drawn=0 frame=0 key rest i cols maxw name mark line status
+  local spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+  mapfile -t recents < <(recent_names)
+  start_browse "$LIVE_SECONDS"
+  cols=$(tput cols 2>/dev/null || echo 80); maxw=$(( cols - 22 )); (( maxw < 12 )) && maxw=12
+  printf '\033[?25l' >&2
+
+  while :; do
+    mapfile -t seen < <(browse_names "$BROWSE_OUT")
+    declare -A is_seen=(); for n in "${seen[@]}"; do [[ -n "$n" ]] && is_seen[$n]=1; done
+    # order: recent+seen, other seen (arrival order), recent but not seen yet
+    list=(); kinds=(); declare -A added=()
+    for n in "${recents[@]}"; do [[ -n "${is_seen[$n]:-}" ]] && { list+=("$n"); kinds+=(seen); added[$n]=1; }; done
+    for n in "${seen[@]}";    do [[ -n "$n" && -z "${added[$n]:-}" ]] && { list+=("$n"); kinds+=(seen); added[$n]=1; }; done
+    for n in "${recents[@]}"; do [[ -z "${added[$n]:-}" ]] && { list+=("$n"); kinds+=(unseen); added[$n]=1; }; done
+    unset is_seen added
+
+    local idx=0
+    for i in "${!list[@]}"; do [[ "${list[i]}" == "$sel_name" ]] && idx=$i; done
+    [[ ${#list[@]} -gt 0 ]] && sel_name="${list[idx]}"
+
+    # draw
+    (( drawn > 0 )) && printf '\033[%dA' "$drawn" >&2
+    printf '\r\033[J' >&2; drawn=0
+    if [[ ${#list[@]} -eq 0 ]]; then
+      printf '   \033[2mno devices yet …\033[0m\n' >&2; drawn=$((drawn+1))
+    fi
+    for i in "${!list[@]}"; do
+      name="${list[i]}"; (( ${#name} > maxw )) && name="${name:0:maxw-1}…"
+      if [[ ${kinds[i]} == unseen ]]; then mark='  \033[2mnot seen yet\033[0m'; else mark=''; fi
+      if (( i == idx )); then
+        line="\033[1;36m ❯ $(dev_icon "${list[i]}") $name\033[0m$mark"
+      elif [[ ${kinds[i]} == unseen ]]; then
+        line="   \033[2m$(dev_icon "${list[i]}") $name\033[0m$mark"
+      else
+        line="   $(dev_icon "${list[i]}") $name"
+      fi
+      printf '%b\n' "$line" >&2; drawn=$((drawn+1))
+    done
+    if kill -0 "$BROWSE_PID" 2>/dev/null; then
+      status="\033[36m${spin:frame%10:1}\033[0m searching nearby …"
+    else
+      status="search finished · r = search again"
+    fi
+    printf '\n%b   \033[2m↑↓ choose · Enter send · q cancel\033[0m\n' "$status" >&2; drawn=$((drawn+2))
+    if [[ ${#list[@]} -gt 0 && ${kinds[idx]} == unseen ]]; then
+      printf '\033[33m%s\033[0m\n' "${list[idx]} hasn't answered yet. $HINT_EVERYONE" >&2; drawn=$((drawn+1))
+    fi
+    frame=$((frame+1))
+
+    # input
+    key=""; rest=""
+    if IFS= read -rsn1 -t 0.1 key </dev/tty; then
+      if [[ "$key" == $'\e' ]]; then
+        IFS= read -rsn2 -t 0.02 rest </dev/tty || true
+        case "$rest" in
+          '[A') key=up ;; '[B') key=down ;; '') key=quit ;; *) key="" ;;
+        esac
+      fi
+      case "$key" in
+        up|k)   (( idx > 0 )) && sel_name="${list[idx-1]}" ;;
+        down|j) (( idx < ${#list[@]} - 1 )) && sel_name="${list[idx+1]}" ;;
+        q|Q|quit) stop_browse; printf '\033[?25h' >&2; echo "cancelled." >&2; exit 0 ;;
+        r|R)    kill -0 "$BROWSE_PID" 2>/dev/null || { rm -f "$BROWSE_OUT"; start_browse "$LIVE_SECONDS"; } ;;
+        [1-9])  (( key <= ${#list[@]} )) && { TARGET="${list[key-1]}"; break; } ;;
+        "")     [[ ${#list[@]} -gt 0 ]] && { TARGET="$sel_name"; break; } ;;
+      esac
+    fi
+  done
+  stop_browse; rm -f "$BROWSE_OUT"
+  # collapse the picker into one line naming the choice
+  (( drawn > 0 )) && printf '\033[%dA' "$drawn" >&2
+  printf '\r\033[J  → %s %s\n' "$(dev_icon "$TARGET")" "$TARGET" >&2
+  printf '\033[?25h' >&2
+}
+
+# Non-interactive fallback (no terminal): search a while, then a numbered list.
+pick_plain() {
+  local -a recents nearby cand; local n sel max
+  mapfile -t recents < <(recent_names)
+  start_browse "$LIST_SECONDS"; wait "$BROWSE_PID" 2>/dev/null; BROWSE_PID=""
+  mapfile -t nearby < <(browse_names "$BROWSE_OUT"); rm -f "$BROWSE_OUT"
+  declare -A s=(); for n in "${nearby[@]}" "${recents[@]}"; do
+    [[ -n "$n" && -z "${s[$n]:-}" ]] && { cand+=("$n"); s[$n]=1; }; done
+  [[ ${#cand[@]} -gt 0 ]] || { msg "No nearby device found. $HINT_EVERYONE"; exit 1; }
+  for i in "${!cand[@]}"; do echo "  [$((i+1))] ${cand[i]}"; done
+  max=${#cand[@]}
+  while :; do
+    read -rp "number (q = cancel): " sel || exit 1
+    [[ "$sel" == q || "$sel" == Q ]] && exit 0
+    [[ "$sel" =~ ^[0-9]+$ ]] && (( 10#$sel >= 1 && 10#$sel <= max )) && { TARGET="${cand[10#$sel-1]}"; return; }
+    echo "invalid choice: \"$sel\" — enter a number from 1 to $max, or q to cancel." >&2
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Send and show what happens. owly send (0.5.0, owly-cli/src/airdrop.rs) prints:
+#   looking for "Name" for 30 s...   sending to "Name" at …   accepted
+#   \r<sent> / <total> bytes          (progress, carriage-return updated)
+#   delivered | declined | failed: <reason>      exit 0 | 1 | 2
+# ---------------------------------------------------------------------------
+render_cli() {   # reads owly send output, draws one status line
+  local who="$1" line part buf="" state=looking frame=0 t0=$SECONDS spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+  local sent=0 total=0 pct bar w=28 fill hinted=0 rc
+  handle() {   # one (possibly still unterminated) line of owly output
+    case "$1" in
+      "looking for"*)  state=looking ;;
+      "sending to"*)   state=asking ;;
+      accepted)        state=sending ;;
+      *" / "*" bytes")
+        state=sending; sent="${1%% / *}"; total="${1#* / }"; total="${total%% bytes}" ;;
+      delivered)       state=done;     printf '\r\033[K\033[32m✓\033[0m Sent to %s\n' "$who" >&2 ;;
+      declined)        state=done;     printf '\r\033[K\033[31m✗\033[0m %s declined\n' "$who" >&2 ;;
+      "failed: "*)     state=done;     printf '\r\033[K\033[31m✗\033[0m Failed: %s\n' "${1#failed: }" >&2 ;;
+      [Ee]rror*|*"no AWDL peer"*) printf '\r\033[K\033[31m✗\033[0m %s\n' "$1" >&2 ;;
+    esac
+  }
+  while :; do
+    # owly redraws progress with \r and no newline: a read that times out keeps
+    # the partial text in $part, so carry it over instead of losing it.
+    part=""
+    if IFS= read -r -t 0.1 part; then
+      handle "$buf$part"; buf=""
+    else
+      rc=$?
+      if (( rc > 128 )); then
+        [[ -n "$part" ]] && { buf+="$part"; handle "$buf"; }
+      else
+        [[ -n "$buf$part" ]] && handle "$buf$part"
+        [[ $state == done ]] || printf '\r\033[K' >&2
+        return
+      fi
+    fi
+    [[ $state == done ]] && return
+    frame=$((frame+1)); local s="${spin:frame%10:1}"
+    case "$state" in
+      looking)
+        printf '\r\033[K\033[36m%s\033[0m Looking for %s …' "$s" "$who" >&2
+        if (( SECONDS - t0 >= 6 && ! hinted )); then
+          printf '\r\033[K\033[33m%s\033[0m\n' "Not answering? $HINT_EVERYONE" >&2; hinted=1
+        fi ;;
+      asking)  printf '\r\033[K\033[36m%s\033[0m Waiting for %s to accept …' "$s" "$who" >&2 ;;
+      sending)
+        if [[ "$total" =~ ^[0-9]+$ && "$total" -gt 0 && "$sent" =~ ^[0-9]+$ ]]; then
+          pct=$(( sent * 100 / total ))
+        else pct=0; fi
+        fill=$(( pct * w / 100 ))
+        printf -v bar '%*s' "$fill" ''; bar="${bar// /█}"
+        local rest; printf -v rest '%*s' $((w - fill)) ''; rest="${rest// /░}"
+        if (( total > 0 )); then
+          printf '\r\033[K  \033[36m%s\033[0m%s %3d %%  %s / %s' "$bar" "$rest" "$pct" "$(human "$sent")" "$(human "$total")" >&2
+        else
+          printf '\r\033[K  %s %3d %%  starting …' "$rest" 0 >&2
+        fi ;;
+    esac
+  done
+}
+
+send_cli() {   # $@ = owly send payload args; returns owly's exit code
+  owly send --to "$TARGET" "$@" 2>&1 | stdbuf -o0 tr '\r' '\n' | render_cli "$TARGET"
+  return "${PIPESTATUS[0]}"
+}
+
+# --- GUI fallback without PySide6: zenity/kdialog -------------------------------
+send_zenity() {
+  owly send --to "$TARGET" "$@" 2>&1 | stdbuf -o0 tr '\r' '\n' | awk -v who="$TARGET" '
+    /^looking for/ { print "# Looking for " who " …"; fflush() }
+    /^sending to/  { print "# Waiting for " who " to accept …"; fflush() }
+    / \/ [0-9]+ bytes$/ { split($0, a, " / "); t=a[2]+0; if (t>0) { print int(a[1]*100/t); print "# Sending to " who " …"; fflush() } }' \
+    | zenity --progress --title=howly --text="Looking for $TARGET …" --auto-close --no-cancel --percentage=0
+  return "${PIPESTATUS[0]}"
+}
+pick_zenity() {
+  local -a recents nearby cand menu; local n i sel
+  mapfile -t recents < <(recent_names)
+  start_browse "$LIST_SECONDS"
+  { while kill -0 "$BROWSE_PID" 2>/dev/null; do
+      echo "# Looking for nearby devices …  (found: $(browse_names "$BROWSE_OUT" | wc -l))"; sleep 0.5
+    done; echo 100; } | zenity --progress --pulsate --title=howly --auto-close 2>/dev/null \
+    || { stop_browse; exit 0; }
+  BROWSE_PID=""
+  mapfile -t nearby < <(browse_names "$BROWSE_OUT"); rm -f "$BROWSE_OUT"
+  declare -A s=(); for n in "${nearby[@]}" "${recents[@]}"; do
+    [[ -n "$n" && -z "${s[$n]:-}" ]] && { cand+=("$n"); s[$n]=1; }; done
+  [[ ${#cand[@]} -gt 0 ]] || { msg "No nearby device found. $HINT_EVERYONE"; exit 1; }
+  i=0; for n in "${cand[@]}"; do menu+=("$i" "$n"); i=$((i+1)); done
+  if command -v kdialog >/dev/null; then
+    sel=$(kdialog --title howly --menu "Send to which device?" "${menu[@]}") || exit 0
+  else
+    sel=$(zenity --list --title=howly --text="Send to which device?" --column=n --column=Device "${menu[@]}") || exit 0
+  fi
+  TARGET="${cand[$sel]}"
+}
+
+# ===========================================================================
 owly_version_note
 
 if [[ $LIST_ONLY -eq 1 ]]; then
   ensure_radio
-  discover
-  echo "Nearby AirDrop receivers:"; printf '%s\n' "${NEARBY[@]}" | sed '/^$/d; s/^/  - /'
-  echo "Recently used:";           recent_names  | sed 's/^/  * /'
-  exit 0
+  start_browse "$LIST_SECONDS"
+  [[ -t 2 ]] && echo "Looking for nearby devices ($LIST_SECONDS s) …" >&2
+  wait "$BROWSE_PID" 2>/dev/null; BROWSE_PID=""
+  echo "Nearby:";        browse_names "$BROWSE_OUT" | while IFS= read -r n; do echo "  $(dev_icon "$n") $n"; done
+  echo "Recently used:"; recent_names | sed 's/^/  · /'
+  rm -f "$BROWSE_OUT"; exit 0
 fi
 
 # --clipboard: build the payload from the clipboard. A single-line http(s) URL
@@ -154,8 +344,9 @@ if [[ $URL_MODE -eq 0 ]]; then
   [[ ${#args[@]} -gt 0 ]] || { echo "usage: howly-drop [--gui] [--to NAME] [-r] FILE... | --clipboard" >&2; exit 2; }
   for f in "${args[@]}"; do [[ -f "$f" ]] || { msg "file not found: $f"; exit 1; }; done
 fi
+if [[ $URL_MODE -eq 1 ]]; then payload=(--url "$URL"); else payload=("${args[@]}"); fi
 
-# -r/--again: straight to the most recent device, no discovery UI.
+# -r/--again: straight to the most recent device, no picker.
 if [[ -z "$TARGET" && $AGAIN -eq 1 ]]; then
   TARGET="$(recent_names | head -n1)"
   [[ -n "$TARGET" ]] || { msg "no recent device to resend to."; exit 1; }
@@ -163,77 +354,37 @@ fi
 
 ensure_radio
 
+# --- graphical: the howly-share window (PySide6), else zenity/kdialog ---------
+if [[ $GUI -eq 1 ]]; then
+  share="$HERE/howly-share"; [[ -x "$share" ]] || share="$(command -v howly-share || true)"
+  if [[ -n "$share" ]] && python3 -c 'import PySide6.QtQuick' 2>/dev/null; then
+    "$share" ${TARGET:+--to "$TARGET"} "${payload[@]}"; exit $?
+  fi
+  [[ -n "$TARGET" ]] || pick_zenity
+  send_zenity "${payload[@]}"; rc=$?
+  if [[ $rc -eq 0 ]]; then remember "$TARGET"; notify-send -a howly -i howly "Sent to $TARGET"
+  else notify-send -a howly -i howly "Sending to $TARGET failed"; fi
+  exit $rc
+fi
+
+# --- terminal ------------------------------------------------------------------
 if [[ -z "$TARGET" ]]; then
-  mapfile -t RECENTS < <(recent_names)
-  discover
-  declare -A seen; CAND=()
-  for n in "${RECENTS[@]}" "${NEARBY[@]}"; do
-    [[ -n "$n" && -z "${seen[$n]:-}" ]] && { CAND+=("$n"); seen[$n]=1; }
-  done
-  [[ ${#CAND[@]} -gt 0 ]] || { msg "no AirDrop device found. On the target set AirDrop to 'Everyone' and keep it awake."; exit 1; }
-  if [[ $GUI -eq 1 ]]; then
-    menu=(); i=0; for n in "${CAND[@]}"; do menu+=("$i" "$n"); i=$((i+1)); done
-    if command -v kdialog >/dev/null; then
-      sel=$(kdialog --title howly --menu "Send to which device?" "${menu[@]}") || exit 0
-    elif command -v zenity >/dev/null; then
-      sel=$(zenity --list --title=howly --text="Send to which device?" \
-            --column=n --column=Device "${menu[@]}") || exit 0
-    else
-      msg "need kdialog or zenity for the graphical picker"; exit 1
-    fi
-    TARGET="${CAND[$sel]}"
+  if [[ -t 0 && -t 2 ]]; then
+    if [[ $URL_MODE -eq 1 ]]; then what="$URL"
+    elif [[ ${#args[@]} -eq 1 ]]; then what="$(basename "${args[0]}") ($(human "$(stat -c %s "${args[0]}")"))"
+    else what="${#args[@]} files"; fi
+    printf '\033[1mSend %s to …\033[0m\n' "$what" >&2
+    pick_live
   else
-    echo "Send to which device? (recent ones first)"
-    i=0; for n in "${CAND[@]}"; do echo "  [$i] $n"; i=$((i+1)); done
-    max=$(( ${#CAND[@]} - 1 ))
-    while :; do
-      read -rp "number (Enter = 0, q = cancel): " sel || exit 1
-      sel="${sel:-0}"
-      [[ "$sel" == q || "$sel" == Q ]] && exit 0
-      if [[ "$sel" =~ ^[0-9]+$ ]] && (( 10#$sel <= max )); then
-        TARGET="${CAND[10#$sel]}"; break
-      fi
-      echo "invalid choice: \"$sel\" — enter a number from 0 to $max, or q to cancel." >&2
-    done
+    pick_plain
   fi
 fi
 [[ -n "$TARGET" ]] || { msg "no device chosen."; exit 1; }
 
-# --- send a link ---
-if [[ $URL_MODE -eq 1 ]]; then
-  echo "Sending link to \"$TARGET\": $URL" >&2
-  if owly send --to "$TARGET" --url "$URL"; then
-    remember "$TARGET"; [[ $GUI -eq 1 ]] && notify-send -a howly howly "Link sent to $TARGET ✔" || true; exit 0
-  else
-    [[ $GUI -eq 1 ]] && notify-send -a howly howly "Sending to $TARGET failed ✖" || true; exit 1
-  fi
-fi
-
-# --- send files, with a percentage from owly's "N bytes remaining" ---
-total=0; for f in "${args[@]}"; do total=$(( total + $(stat -c %s "$f") )); done
-[[ $total -gt 0 ]] || total=1
-to_percent() {
-  awk -v total="$total" '
-    { print "#" $0; fflush() }
-    match($0, /([0-9]+) bytes remaining/, m) {
-      p=int((total-m[1])*100/total); if(p<0)p=0; if(p>100)p=100; print p; fflush() }'
-}
-
-echo "Sending to \"$TARGET\": ${args[*]##*/}  (waiting for the device to accept …)" >&2
-if [[ $GUI -eq 1 ]] && command -v zenity >/dev/null; then
-  set -o pipefail
-  owly send --to "$TARGET" "${args[@]}" 2>&1 | to_percent \
-    | zenity --progress --title=howly --text="Sending to $TARGET …" \
-             --auto-close --no-cancel --percentage=0
-  rc=${PIPESTATUS[0]}
+if [[ -t 2 ]]; then
+  send_cli "${payload[@]}"; rc=$?
 else
-  owly send --to "$TARGET" "${args[@]}"; rc=$?
+  owly send --to "$TARGET" "${payload[@]}"; rc=$?
 fi
-
-if [[ $rc -eq 0 ]]; then
-  remember "$TARGET"
-  [[ $GUI -eq 1 ]] && notify-send -a howly howly "Sent to $TARGET ✔" || true
-else
-  [[ $GUI -eq 1 ]] && notify-send -a howly howly "Sending to $TARGET failed ✖" || true
-fi
+[[ $rc -eq 0 ]] && remember "$TARGET"
 exit $rc

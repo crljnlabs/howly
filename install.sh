@@ -10,19 +10,23 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; SRC="$HERE/src"
 
 BIN="$HOME/.local/bin"
+LIB="$HOME/.local/lib/howly"                # the share window (Python + QML)
+ICONS="$HOME/.local/share/icons/hicolor"
 UNITS="$HOME/.config/systemd/user"
 KSMENU="$HOME/.local/share/kio/servicemenus"
 GSCRIPTS="$HOME/.local/share/nautilus/scripts"
-GSCRIPT_NAME="Send via AirDrop (howly)"
+GSCRIPT_NAME="Send to nearby device (howly)"
 SERVICE=howly.service
 
 CONFDIR="$HOME/.config/howly"
 
 if [[ "${1:-}" == "uninstall" ]]; then
   systemctl --user disable --now "$SERVICE" 2>/dev/null || true
-  rm -f "$BIN/howly" "$BIN/howly-drop" "$BIN/howly-receive" "$UNITS/$SERVICE" \
-        "$KSMENU/howly-send.desktop" "$GSCRIPTS/$GSCRIPT_NAME" \
-        "$CONFDIR/howly.conf"
+  rm -f "$BIN/howly" "$BIN/howly-drop" "$BIN/howly-receive" "$BIN/howly-share" \
+        "$UNITS/$SERVICE" "$KSMENU/howly-send.desktop" "$GSCRIPTS/$GSCRIPT_NAME" \
+        "$GSCRIPTS/Send via AirDrop (howly)" "$CONFDIR/howly.conf" \
+        "$ICONS/scalable/apps/howly.svg" "$ICONS/symbolic/apps/howly-symbolic.svg"
+  rm -rf "$LIB"
   rmdir "$CONFDIR" 2>/dev/null || true
   systemctl --user daemon-reload || true
   echo "howly removed."
@@ -40,6 +44,16 @@ mkdir -p "$BIN" "$UNITS" "$CONFDIR"
 install -m 755 "$SRC/howly"         "$BIN/howly"
 install -m 755 "$SRC/howly-drop"    "$BIN/howly-drop"
 install -m 755 "$SRC/howly-receive" "$BIN/howly-receive"
+# Share window: script + QML side by side, launched via a symlink in BIN.
+install -Dm755 "$SRC/howly-share"     "$LIB/howly-share"
+install -Dm644 "$SRC/howly-share.qml" "$LIB/howly-share.qml"
+ln -sf "$LIB/howly-share" "$BIN/howly-share"
+python3 -c 'import PySide6.QtQuick' 2>/dev/null || \
+  echo "note: PySide6 not found (pacman -S pyside6) — the right-click menu falls back to plain dialogs."
+# App icon (notifications, share window, menu entry).
+install -Dm644 "$SRC/icons/howly.svg"          "$ICONS/scalable/apps/howly.svg"
+install -Dm644 "$SRC/icons/howly-symbolic.svg" "$ICONS/symbolic/apps/howly-symbolic.svg"
+touch "$ICONS" 2>/dev/null || true
 # Sample config (don't clobber an existing one).
 [[ -f "$CONFDIR/howly.conf" ]] || install -m 644 "$SRC/howly.conf" "$CONFDIR/howly.conf"
 # Point the user service at the per-user binary path.

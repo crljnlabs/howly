@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# howly — top-level helper for the howly AirDrop tools.
+# howly — top-level helper for the howly sharing tools.
 set -uo pipefail
 SERVICE=howly.service
 KNOWN="${XDG_CACHE_HOME:-$HOME/.cache}/howly/known"
@@ -24,7 +24,7 @@ case "$cmd" in
     echo "untrusted: $1" ;;
   ""|-h|--help)
     cat <<'EOF'
-howly — AirDrop-compatible sharing for Linux (built on owly)
+howly — share files with nearby Apple devices from Linux (built on owly)
 
   howly send FILE...   send files (alias for howly-drop; also: --clipboard, -r, --to)
   howly list           list nearby / recently used devices

@@ -3,7 +3,7 @@ pkgbase=howly
 pkgname=('howly' 'howly-kde' 'howly-gnome')
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="AirDrop-compatible file sharing for Linux, built on owly. Not affiliated with Apple."
+pkgdesc="Share files with nearby Apple devices from Linux, built on owly. Not affiliated with Apple."
 arch=('any')
 url="https://github.com/crljnlabs/howly"
 license=('MIT')
@@ -11,10 +11,11 @@ source=("$pkgbase-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 package_howly() {
-  pkgdesc="AirDrop-compatible receiver service + the 'howly-drop' send CLI (desktop-agnostic). Not affiliated with Apple."
+  pkgdesc="Receiver service, the 'howly-drop' send CLI and the share window (desktop-agnostic). Not affiliated with Apple."
   depends=('owly>=0.5.0' 'libnotify')
-  optdepends=('kdialog: native KDE dialogs for the send picker / text prompt'
-              'zenity: GTK dialogs/progress as a fallback'
+  optdepends=('pyside6: the graphical share window (right-click menu)'
+              'kdialog: native KDE dialogs for the text prompt'
+              'zenity: GTK dialogs/progress as a fallback without pyside6'
               'wl-clipboard: clipboard send/receive on Wayland'
               'xclip: clipboard send/receive on X11'
               'howly-kde: Dolphin right-click menu'
@@ -25,6 +26,12 @@ package_howly() {
   install -Dm755 src/howly          "$pkgdir/usr/bin/howly"
   install -Dm755 src/howly-drop    "$pkgdir/usr/bin/howly-drop"
   install -Dm755 src/howly-receive "$pkgdir/usr/bin/howly-receive"
+  install -Dm755 src/howly-share     "$pkgdir/usr/lib/howly/howly-share"
+  install -Dm644 src/howly-share.qml "$pkgdir/usr/lib/howly/howly-share.qml"
+  install -dm755 "$pkgdir/usr/bin"
+  ln -s /usr/lib/howly/howly-share   "$pkgdir/usr/bin/howly-share"
+  install -Dm644 src/icons/howly.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/howly.svg"
+  install -Dm644 src/icons/howly-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/howly-symbolic.svg"
   install -Dm644 src/howly.service "$pkgdir/usr/lib/systemd/user/howly.service"
   install -Dm644 src/howly.conf    "$pkgdir/etc/howly/howly.conf"
   install -Dm644 LICENSE   "$pkgdir/usr/share/licenses/howly/LICENSE"
@@ -32,8 +39,8 @@ package_howly() {
 }
 
 package_howly-kde() {
-  pkgdesc="KDE/Dolphin 'Send via AirDrop' right-click menu for howly."
-  depends=('howly')
+  pkgdesc="KDE/Dolphin 'Send to nearby device' right-click menu for howly."
+  depends=('howly' 'pyside6')
   cd "$srcdir/$pkgbase-$pkgver"
   # Plasma 6 requires service menus to be executable, also under /usr/share.
   install -Dm755 src/kde/howly-send.desktop \
@@ -41,7 +48,7 @@ package_howly-kde() {
 }
 
 package_howly-gnome() {
-  pkgdesc="GNOME/Nautilus 'Send via AirDrop' right-click menu for howly (experimental)."
+  pkgdesc="GNOME/Nautilus 'Send to nearby device' right-click menu for howly (experimental)."
   depends=('howly' 'python-nautilus')
   cd "$srcdir/$pkgbase-$pkgver"
   install -Dm644 src/gnome/howly-nautilus.py \

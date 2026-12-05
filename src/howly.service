@@ -1,5 +1,5 @@
 [Unit]
-Description=howly: AirDrop-compatible receiver (owly) with desktop notifications
+Description=howly: receive files from nearby Apple devices (owly), with desktop notifications
 Documentation=https://github.com/t4t5/owly
 After=graphical-session.target
 PartOf=graphical-session.target
