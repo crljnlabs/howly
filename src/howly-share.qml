@@ -251,6 +251,13 @@ Window {
                 required property string detail
                 readonly property bool active: phase !== "idle"
                 readonly property bool working: phase === "looking" || phase === "asking" || phase === "sending"
+                // the owl's pupils look at the head of the ring: the spinner's
+                // tip while connecting, the progress tip while sending
+                property real shownProgress: progress
+                Behavior on shownProgress { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+                readonly property real lookAngle: phase === "sending" ? (-90 + 360 * shownProgress)
+                                                                      : (spinner.rotation - 90 + 80)
+                onPhaseChanged: if (phase === "sending") owl.blink()   // the receiver accepted
                 width: 100
                 height: 124
                 opacity: (win.busy && !active) ? 0.35 : (seen || active ? 1 : 0.5)
@@ -280,7 +287,16 @@ Window {
                         anchors.centerIn: parent
                         kind: tile.kind
                         ink: win.cText
-                        visible: tile.phase !== "done"
+                        visible: !tile.working && tile.phase !== "done"
+                    }
+                    Owl {   // the device turns into the howly owl while sending
+                        id: owl
+                        anchors.centerIn: parent
+                        scale: 62 / 128
+                        look: tile.lookAngle
+                        opacity: tile.working ? 1 : 0
+                        visible: opacity > 0
+                        Behavior on opacity { NumberAnimation { duration: 180 } }
                     }
                     // check mark when sent
                     Shape {
@@ -313,7 +329,7 @@ Window {
                             capStyle: ShapePath.RoundCap
                             PathAngleArc {
                                 centerX: 36; centerY: 36; radiusX: 34; radiusY: 34
-                                startAngle: -90; sweepAngle: Math.max(2, 360 * tile.progress)
+                                startAngle: -90; sweepAngle: Math.max(2, 360 * tile.shownProgress)
                             }
                         }
                     }
@@ -326,9 +342,10 @@ Window {
                             capStyle: ShapePath.RoundCap
                             PathAngleArc { centerX: 36; centerY: 36; radiusX: 34; radiusY: 34; startAngle: -90; sweepAngle: 80 }
                         }
-                        RotationAnimator on rotation {
+                        // NumberAnimation, not an Animator: the owl's eyes read this value
+                        NumberAnimation on rotation {
                             running: spinner.visible
-                            from: 0; to: 360; duration: 1100; loops: Animation.Infinite
+                            from: 0; to: 360; duration: 1400; loops: Animation.Infinite
                         }
                     }
                 }
@@ -425,6 +442,69 @@ Window {
                     color: win.cWarn
                     font.pixelSize: 12
                 }
+            }
+        }
+    }
+
+    // the howly owl (same geometry as src/icons/howly.svg, 128 units), with
+    // pupils that look in direction `look` (degrees, 0 = right, clockwise)
+    component Owl: Item {
+        id: o
+        property real look: -90
+        property real reach: 7
+        readonly property real dx: reach * Math.cos(look * Math.PI / 180)
+        readonly property real dy: reach * Math.sin(look * Math.PI / 180)
+        function blink() { blinkAnim.restart() }
+        width: 128; height: 128
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 64
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#34327E" }
+                GradientStop { position: 1; color: "#17163A" }
+            }
+        }
+        Shape {   // ears
+            anchors.fill: parent
+            ShapePath {
+                fillColor: "#5D5BC0"; strokeWidth: -1
+                startX: 26; startY: 46
+                PathLine { x: 32; y: 24 } PathLine { x: 50; y: 40 } PathLine { x: 26; y: 46 }
+            }
+            ShapePath {
+                fillColor: "#5D5BC0"; strokeWidth: -1
+                startX: 102; startY: 46
+                PathLine { x: 96; y: 24 } PathLine { x: 78; y: 40 } PathLine { x: 102; y: 46 }
+            }
+        }
+        Item {   // eyes
+            anchors.fill: parent
+            transform: Scale { id: lid; origin.y: 60; yScale: 1 }
+            Repeater {
+                model: [44, 84]
+                Item {
+                    required property int modelData
+                    Rectangle { x: modelData - 20; y: 40; width: 40; height: 40; radius: 20; color: "white" }
+                    Rectangle { x: modelData - 12 + o.dx; y: 48 + o.dy; width: 24; height: 24; radius: 12; color: "#F5B83D" }
+                    Rectangle { x: modelData - 6.5 + 1.25 * o.dx; y: 53.5 + 1.25 * o.dy; width: 13; height: 13; radius: 6.5; color: "#17163A" }
+                    Rectangle { x: modelData + 0.3 + 1.25 * o.dx; y: 52.8 + 1.25 * o.dy - 3; width: 4.4; height: 4.4; radius: 2.2; color: "white" }
+                }
+            }
+        }
+        SequentialAnimation {
+            id: blinkAnim
+            NumberAnimation { target: lid; property: "yScale"; to: 0.08; duration: 90; easing.type: Easing.InQuad }
+            NumberAnimation { target: lid; property: "yScale"; to: 1; duration: 140; easing.type: Easing.OutQuad }
+        }
+        Shape {   // beak: the send arrow, pointing right and a little up
+            width: 128; height: 128
+            x: 12; y: -3
+            transform: Rotation { origin.x: 64; origin.y: 92; angle: 70 }
+            ShapePath {
+                fillColor: "#F5B83D"; strokeWidth: -1
+                startX: 64; startY: 80
+                PathLine { x: 74; y: 101 } PathLine { x: 64; y: 95 } PathLine { x: 54; y: 101 } PathLine { x: 64; y: 80 }
             }
         }
     }
