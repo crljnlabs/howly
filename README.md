@@ -86,9 +86,13 @@ Set `TEXT_ACTION` in the config (`/etc/howly/howly.conf` system-wide, or
 | `clipboard` | copy to clipboard, drop the file — no dialog |
 | `file` | always keep the file — headless-friendly |
 
+Received **images** can also go to the clipboard — set `IMAGE_ACTION=clipboard`
+(or `ask`); unlike text, the file is kept. Received-file notifications have
+**Open** and **Show folder** buttons.
+
 The same config sets `AIRDROP_DIR` (download folder) and `AIRDROP_NAME` (the name
 others see). Clipboard support needs **wl-clipboard** (Wayland) or **xclip/xsel**
-(X11) and a running display — on a true headless server use `TEXT_ACTION=file`.
+(X11) and a running display — on a true headless server use `…_ACTION=file`.
 
 ## Why a `.desktop` file?
 

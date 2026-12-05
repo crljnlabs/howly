@@ -20,6 +20,7 @@ DIR="${AIRDROP_DIR:-$HOME/Downloads}"
 NAME="${AIRDROP_NAME:-$(uname -n)}"
 ACCEPT_MODE="${ACCEPT_MODE:-auto}"
 TEXT_ACTION="${TEXT_ACTION:-ask}"
+IMAGE_ACTION="${IMAGE_ACTION:-file}"   # file | clipboard | ask (copy image to clipboard too)
 TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
 RECENT="$CACHE_DIR/recent"
@@ -74,10 +75,51 @@ handle_text() {   # clipboard vs file for a received text file (already in $DIR)
   fi
 }
 
-finish_file() {   # a file that ended up in $DIR: notify + text handling
+img_mime() {   # guess an image mime type from the extension
+  case "${1,,}" in
+    *.png) echo image/png;; *.jpg|*.jpeg) echo image/jpeg;; *.gif) echo image/gif;;
+    *.webp) echo image/webp;; *.bmp) echo image/bmp;; *.heic) echo image/heic;;
+    *) echo application/octet-stream;;
+  esac
+}
+img_clip_copy() {   # copy stdin to the clipboard as the given image mime type
+  local mime="$1"
+  if   command -v wl-copy >/dev/null; then wl-copy --type "$mime"
+  elif command -v xclip   >/dev/null; then xclip -selection clipboard -t "$mime" -i
+  else return 1; fi
+}
+handle_image() {   # optionally also copy a received image to the clipboard (keeps the file)
+  local path="$1" sender="$2" action="$IMAGE_ACTION"
+  [[ "$action" == file ]] && return
+  if [[ "$action" == ask ]]; then
+    ask_yesno "Image \"$(basename "$path")\" from $sender.\nCopy to clipboard too?" && action=clipboard || action=file
+  fi
+  [[ "$action" == clipboard ]] || return
+  if img_clip_copy "$(img_mime "$path")" < "$path"; then
+    notify "Image from $sender copied to clipboard"
+  else
+    notify "No image clipboard tool (install wl-clipboard); kept the file"
+  fi
+}
+
+notify_file() {   # "received" notification with Open / Show-folder buttons
   local path="$1" sender="$2" f; f="$(basename "$path")"
-  notify "Received from $sender: $f → $DIR"
-  case "${f,,}" in *.txt|*.text|*.md) handle_text "$path" "$sender" ;; esac
+  ( a=$(notify-send -a howly -i document-save-symbolic \
+         -A "open=Open" -A "folder=Show folder" \
+         "howly" "Received from $sender: $f" 2>/dev/null)
+    case "$a" in
+      open)   xdg-open "$path"            >/dev/null 2>&1 ;;
+      folder) xdg-open "$(dirname "$path")" >/dev/null 2>&1 ;;
+    esac ) &
+}
+
+finish_file() {   # a file that ended up in $DIR: notify + text/image handling
+  local path="$1" sender="$2" f; f="$(basename "$path")"
+  notify_file "$path" "$sender"
+  case "${f,,}" in
+    *.txt|*.text|*.md)                        handle_text  "$path" "$sender" ;;
+    *.png|*.jpg|*.jpeg|*.gif|*.webp|*.bmp|*.heic) handle_image "$path" "$sender" ;;
+  esac
 }
 
 gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)
@@ -108,29 +150,41 @@ gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)
 owly radio up >/dev/null 2>&1 &
 RADIO_PID=$!
 trap 'kill "$RADIO_PID" 2>/dev/null || true' EXIT
-sleep 3
+
+# Wait for awdl0 to actually appear before receiving, so owly receive doesn't
+# hit ENODEV on a slow start (which would otherwise churn the service).
+for _ in $(seq 1 40); do
+  ip link show awdl0 >/dev/null 2>&1 && break
+  kill -0 "$RADIO_PID" 2>/dev/null || { echo "howly: 'owly radio up' exited" >&2; exit 1; }
+  sleep 0.5
+done
+ip link show awdl0 >/dev/null 2>&1 || { echo "howly: awdl0 did not come up" >&2; exit 1; }
 
 recv_dir="$DIR"
 [[ "$ACCEPT_MODE" != auto ]] && { recv_dir="$QUARANTINE"; mkdir -p "$recv_dir"; }
 notify "Receiving as \"$NAME\" ($ACCEPT_MODE) → $DIR"
 
-# owly --accept lands files in recv_dir; in auto that is $DIR, otherwise the
-# quarantine, where gate_file applies the accept policy afterwards.
-sender="iPhone"
-stdbuf -oL owly receive --dir "$recv_dir" --name "$NAME" --accept 2>&1 | while IFS= read -r line; do
-  case "$line" in
-    *"wants to send:"*)
-      sender="$(sed -E 's/^"([^"]+)".*/\1/' <<<"$line")"
-      remember "$sender"
-      ;;
-    *'" '*' bytes'*)
-      f="$(sed -E 's/^\s*"([^"]+)".*/\1/' <<<"$line")"
-      [[ -n "$f" ]] || continue
-      if [[ "$ACCEPT_MODE" == auto ]]; then
-        finish_file "$DIR/$f" "$sender" &
-      else
-        gate_file "$recv_dir/$f" "$sender" &
-      fi
-      ;;
-  esac
+# Receive loop: owly --accept lands files in recv_dir (in auto that is $DIR,
+# otherwise the quarantine where gate_file applies the policy). If owly receive
+# drops but the radio is still up, restart it instead of tearing everything down.
+while kill -0 "$RADIO_PID" 2>/dev/null; do
+  sender="iPhone"
+  stdbuf -oL owly receive --dir "$recv_dir" --name "$NAME" --accept 2>&1 | while IFS= read -r line; do
+    case "$line" in
+      *"wants to send:"*)
+        sender="$(sed -E 's/^"([^"]+)".*/\1/' <<<"$line")"
+        remember "$sender"
+        ;;
+      *'" '*' bytes'*)
+        f="$(sed -E 's/^\s*"([^"]+)".*/\1/' <<<"$line")"
+        [[ -n "$f" ]] || continue
+        if [[ "$ACCEPT_MODE" == auto ]]; then
+          finish_file "$DIR/$f" "$sender" &
+        else
+          gate_file "$recv_dir/$f" "$sender" &
+        fi
+        ;;
+    esac
+  done
+  sleep 2
 done
