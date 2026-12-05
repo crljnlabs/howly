@@ -39,8 +39,8 @@ notify() {
 remember() {   # remember a device we exchanged with, so howly-drop offers it
   local name="$1" now; now=$(date +%s)
   { printf '%s\t%s\n' "$now" "$name"
-    [[ -f "$RECENT" ]] && grep -vF "	$name" "$RECENT"
-  } | head -n 50 > "$RECENT.tmp" && mv "$RECENT.tmp" "$RECENT"
+    [[ -f "$RECENT" ]] && awk -F'\t' -v n="$name" '$2 != n' "$RECENT" || true
+  } | awk 'NR <= 50' > "$RECENT.tmp" && mv -f "$RECENT.tmp" "$RECENT"
 }
 clip_copy() {   # read stdin into the clipboard; fail if no tool / no display
   if   command -v wl-copy >/dev/null; then wl-copy
@@ -114,6 +114,26 @@ notify_file() {   # "received" notification with Open / Show-folder buttons
     esac ) &
 }
 
+notify_link() {   # a received link: offer to open or copy it (never opened unasked)
+  local url="$1" sender="$2"
+  ( a=$(notify-send -a howly -i applications-internet \
+         -A "open=Open" -A "copy=Copy" \
+         "howly" "Link from $sender: $url" 2>/dev/null)
+    case "$a" in
+      open) xdg-open "$url" >/dev/null 2>&1 ;;
+      copy) printf '%s' "$url" | clip_copy ;;
+    esac ) &
+}
+
+unique_dest() {   # $DIR/name, or "name (1).ext", "name (2).ext", … if taken
+  local f="$1" base ext n=1 cand
+  cand="$DIR/$f"
+  [[ -e "$cand" ]] || { printf '%s\n' "$cand"; return; }
+  if [[ "$f" == ?*.* ]]; then base="${f%.*}"; ext=".${f##*.}"; else base="$f"; ext=""; fi
+  while [[ -e "$DIR/$base ($n)$ext" ]]; do n=$((n+1)); done
+  printf '%s\n' "$DIR/$base ($n)$ext"
+}
+
 finish_file() {   # a file that ended up in $DIR: notify + text/image handling
   local path="$1" sender="$2" f; f="$(basename "$path")"
   notify_file "$path" "$sender"
@@ -124,8 +144,7 @@ finish_file() {   # a file that ended up in $DIR: notify + text/image handling
 }
 
 gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)
-  local qpath="$1" sender="$2" f i; f="$(basename "$qpath")"
-  for i in $(seq 1 40); do [[ -s "$qpath" ]] && break; sleep 0.3; done   # wait for the download
+  local qpath="$1" sender="$2" f dest; f="$(basename "$qpath")"
   local keep=0
   if [[ "$ACCEPT_MODE" == known ]] && is_known "$sender"; then
     keep=1
@@ -141,9 +160,10 @@ gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)
     fi
   fi
   if [[ $keep -eq 1 ]]; then
-    mkdir -p "$DIR"; mv -f "$qpath" "$DIR/$f"; finish_file "$DIR/$f" "$sender"
+    mkdir -p "$DIR"; dest="$(unique_dest "$f")"   # never overwrite an existing file
+    mv -n "$qpath" "$dest" && finish_file "$dest" "$sender"
   else
-    rm -f "$qpath"; notify "Rejected \"$f\" from $sender"
+    rm -rf "$qpath"; notify "Rejected \"$f\" from $sender"
   fi
 }
 
@@ -168,22 +188,46 @@ notify "Receiving as \"$NAME\" ($ACCEPT_MODE) → $DIR"
 # Receive loop: owly --accept lands files in recv_dir (in auto that is $DIR,
 # otherwise the quarantine where gate_file applies the policy). If owly receive
 # drops but the radio is still up, restart it instead of tearing everything down.
+#
+# owly receive output (0.5.0, stderr+stdout merged here):
+#   "Sender" ("Model") wants to send:      <- the offer, before any data moves
+#     "IMG_1.PNG" public.png 657954 bytes  <- one indented line per offered item
+#   /home/you/Downloads/IMG_1 (1).PNG      <- printed only once the item is fully
+#                                             written; the *real* name (owly adds
+#                                             " (1)" instead of overwriting)
+#   "https://example.org"                  <- a received link
+#   transfer failed: <reason>
+# So act on the path line, never on the offer: the offer arrives seconds before
+# the file exists, and its name may differ from the saved one.
 while kill -0 "$RADIO_PID" 2>/dev/null; do
-  sender="iPhone"
+  sender="iPhone"; announce=0
   stdbuf -oL owly receive --dir "$recv_dir" --name "$NAME" --accept 2>&1 | while IFS= read -r line; do
     case "$line" in
       *"wants to send:"*)
         sender="$(sed -E 's/^"([^"]+)".*/\1/' <<<"$line")"
         remember "$sender"
+        announce=1
         ;;
-      *'" '*' bytes'*)
-        f="$(sed -E 's/^\s*"([^"]+)".*/\1/' <<<"$line")"
-        [[ -n "$f" ]] || continue
-        if [[ "$ACCEPT_MODE" == auto ]]; then
-          finish_file "$DIR/$f" "$sender" &
-        else
-          gate_file "$recv_dir/$f" "$sender" &
+      '  "'*)   # an offered item; announce the first one so big transfers show life
+        if [[ $announce -eq 1 ]]; then
+          announce=0
+          f="$(sed -E 's/^\s*"([^"]+)".*/\1/' <<<"$line")"
+          [[ "$f" == http://* || "$f" == https://* ]] || notify "Receiving \"$f\" from $sender …"
         fi
+        ;;
+      /*)       # a finished item, by its real path
+        [[ -e "$line" ]] || continue
+        if [[ "$ACCEPT_MODE" == auto ]]; then
+          finish_file "$line" "$sender" &
+        else
+          gate_file "$line" "$sender" &
+        fi
+        ;;
+      '"http://'*|'"https://'*)
+        notify_link "$(sed -E 's/^"(.*)"$/\1/' <<<"$line")" "$sender" &
+        ;;
+      "transfer failed:"*)
+        notify "Transfer from $sender failed: ${line#transfer failed: }"
         ;;
     esac
   done

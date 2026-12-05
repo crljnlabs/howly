@@ -102,6 +102,11 @@ when it's clicked"*. KDE calls these KIO ServiceMenus (`.desktop`); GNOME uses
 Nautilus scripts or a `nautilus-python` extension. That's all `howly-kde` /
 `howly-gnome` ship.
 
+**Entry missing in Dolphin?** Restart Dolphin after installing (`killall dolphin`)
+and check *Settings → Configure Dolphin → Context Menu*. With the per-user
+`install.sh` the entry runs `~/.local/bin/howly-drop` by absolute path, because
+Dolphin started from Plasma usually doesn't have `~/.local/bin` on its `PATH`.
+
 ## Handy commands & reloading config
 
 ```bash

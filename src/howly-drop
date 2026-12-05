@@ -59,8 +59,8 @@ clip_paste() {   # print the clipboard contents, or fail if no tool is available
 remember() {   # store a device name as most-recently-used (newest line first)
   local name="$1" now; now=$(date +%s)
   { printf '%s\t%s\n' "$now" "$name"
-    [[ -f "$RECENT" ]] && grep -vF "	$name" "$RECENT"
-  } | head -n 50 > "$RECENT.tmp" && mv "$RECENT.tmp" "$RECENT"
+    [[ -f "$RECENT" ]] && awk -F'\t' -v n="$name" '$2 != n' "$RECENT" || true
+  } | awk 'NR <= 50' > "$RECENT.tmp" && mv -f "$RECENT.tmp" "$RECENT"
 }
 recent_names() {   # names used within RECENT_WINDOW, newest first
   [[ -f "$RECENT" ]] || return 0
@@ -81,17 +81,57 @@ cleanup() {
 }
 trap cleanup EXIT
 
-list_receivers() {   # owly browse prints:  <mac> "<Name>" (<addr>:port)
-  owly browse --seconds "$BROWSE_SECONDS" 2>/dev/null \
-    | sed -E '/^\s*$/d' \
-    | sed -E 's/^[^"]*"([^"]+)".*$/\1/; s/ +$//'
+browse_names() {   # owly browse prints:  <service-id> "<Name>" (<addr>:port)
+  sed -E '/^\s*$/d' "$1" | sed -E 's/^[^"]*"([^"]+)".*$/\1/; s/ +$//'
+}
+
+# Search for receivers for BROWSE_SECONDS and fill NEARBY. owly browse prints
+# each receiver the moment it answers, so show them live instead of a silent
+# wait: a spinner + countdown on a terminal (Enter stops early), a progress
+# bar in GUI mode (Cancel aborts howly-drop).
+discover() {
+  local out pid start left
+  out="$(mktemp "${TMPDIR:-/tmp}/howly-browse.XXXXXX")"
+  owly browse --seconds "$BROWSE_SECONDS" >"$out" 2>/dev/null &
+  pid=$!; start=$SECONDS
+
+  if [[ $GUI -eq 1 ]] && command -v zenity >/dev/null; then
+    { while kill -0 "$pid" 2>/dev/null; do
+        left=$(( BROWSE_SECONDS - (SECONDS - start) )); (( left < 0 )) && left=0
+        echo "# Looking for AirDrop devices … ${left}s   (found: $(browse_names "$out" | wc -l))"
+        echo $(( (SECONDS - start) * 100 / (BROWSE_SECONDS + 1) ))
+        sleep 0.5
+      done; echo 100; } \
+      | zenity --progress --title=howly --text="Looking for AirDrop devices …" \
+               --percentage=0 --auto-close 2>/dev/null
+    if [[ ${PIPESTATUS[1]} -ne 0 ]]; then   # Cancel pressed
+      kill "$pid" 2>/dev/null; rm -f "$out"; exit 0
+    fi
+  elif [[ -t 2 && -t 0 ]]; then
+    local spin='|/-\' i=0 shown=0 names key
+    echo "Looking for AirDrop devices (Enter = stop early) …" >&2
+    while kill -0 "$pid" 2>/dev/null; do
+      mapfile -t names < <(browse_names "$out")
+      while (( shown < ${#names[@]} )); do
+        printf '\r\033[K  found: %s\n' "${names[shown]}" >&2; shown=$((shown+1))
+      done
+      left=$(( BROWSE_SECONDS - (SECONDS - start) )); (( left < 0 )) && left=0
+      printf '\r\033[K  %s searching … %ds' "${spin:i++%4:1}" "$left" >&2
+      if read -rs -t 0.2 -n 1 key; then kill "$pid" 2>/dev/null; break; fi
+    done
+    printf '\r\033[K' >&2
+  fi
+  wait "$pid" 2>/dev/null
+  mapfile -t NEARBY < <(browse_names "$out")
+  rm -f "$out"
 }
 
 owly_version_note
 
 if [[ $LIST_ONLY -eq 1 ]]; then
   ensure_radio
-  echo "Nearby AirDrop receivers:"; list_receivers | sed 's/^/  - /'
+  discover
+  echo "Nearby AirDrop receivers:"; printf '%s\n' "${NEARBY[@]}" | sed '/^$/d; s/^/  - /'
   echo "Recently used:";           recent_names  | sed 's/^/  * /'
   exit 0
 fi
@@ -125,7 +165,7 @@ ensure_radio
 
 if [[ -z "$TARGET" ]]; then
   mapfile -t RECENTS < <(recent_names)
-  mapfile -t NEARBY  < <(list_receivers)
+  discover
   declare -A seen; CAND=()
   for n in "${RECENTS[@]}" "${NEARBY[@]}"; do
     [[ -n "$n" && -z "${seen[$n]:-}" ]] && { CAND+=("$n"); seen[$n]=1; }
@@ -143,10 +183,18 @@ if [[ -z "$TARGET" ]]; then
     fi
     TARGET="${CAND[$sel]}"
   else
-    echo "Send to which device? (recent ones first; Enter = 0)"
+    echo "Send to which device? (recent ones first)"
     i=0; for n in "${CAND[@]}"; do echo "  [$i] $n"; i=$((i+1)); done
-    read -rp "number: " sel; sel="${sel:-0}"
-    TARGET="${CAND[$sel]:-}"
+    max=$(( ${#CAND[@]} - 1 ))
+    while :; do
+      read -rp "number (Enter = 0, q = cancel): " sel || exit 1
+      sel="${sel:-0}"
+      [[ "$sel" == q || "$sel" == Q ]] && exit 0
+      if [[ "$sel" =~ ^[0-9]+$ ]] && (( 10#$sel <= max )); then
+        TARGET="${CAND[10#$sel]}"; break
+      fi
+      echo "invalid choice: \"$sel\" — enter a number from 0 to $max, or q to cancel." >&2
+    done
   fi
 fi
 [[ -n "$TARGET" ]] || { msg "no device chosen."; exit 1; }
@@ -171,7 +219,7 @@ to_percent() {
       p=int((total-m[1])*100/total); if(p<0)p=0; if(p>100)p=100; print p; fflush() }'
 }
 
-echo "Sending to \"$TARGET\": ${args[*]##*/}" >&2
+echo "Sending to \"$TARGET\": ${args[*]##*/}  (waiting for the device to accept …)" >&2
 if [[ $GUI -eq 1 ]] && command -v zenity >/dev/null; then
   set -o pipefail
   owly send --to "$TARGET" "${args[@]}" 2>&1 | to_percent \

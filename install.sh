@@ -45,20 +45,29 @@ install -m 755 "$SRC/howly-receive" "$BIN/howly-receive"
 # Point the user service at the per-user binary path.
 sed "s|^ExecStart=.*|ExecStart=$BIN/howly-receive|" "$SRC/howly.service" > "$UNITS/$SERVICE"
 systemctl --user daemon-reload
-systemctl --user enable --now "$SERVICE"
+systemctl --user enable "$SERVICE"
+systemctl --user restart "$SERVICE"   # restart so an update takes effect
 echo "core installed; receiver running."
 
 if [[ "$WANT_KDE" != no ]] && \
    { command -v dolphin >/dev/null || [[ "${XDG_CURRENT_DESKTOP:-}" == *KDE* ]]; }; then
   mkdir -p "$KSMENU"
-  install -m 755 "$SRC/kde/howly-send.desktop" "$KSMENU/howly-send.desktop"
-  echo "KDE: Dolphin right-click installed."
+  # Absolute path: Dolphin is started by Plasma with the session PATH, which
+  # usually lacks ~/.local/bin, so a bare "howly-drop" can't be run from the
+  # menu (and KIO may hide an entry whose program it can't find at all).
+  sed "s|^Exec=howly-drop |Exec=$BIN/howly-drop |" "$SRC/kde/howly-send.desktop" \
+    > "$KSMENU/howly-send.desktop"
+  chmod 755 "$KSMENU/howly-send.desktop"
+  echo "KDE: Dolphin right-click installed (restart Dolphin to see it)."
 fi
 
 if [[ "$WANT_GNOME" != no ]] && \
    { command -v nautilus >/dev/null || [[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]]; }; then
   mkdir -p "$GSCRIPTS"
-  install -m 755 "$SRC/gnome/nautilus-script" "$GSCRIPTS/$GSCRIPT_NAME"
+  # Same PATH caveat as for Dolphin: point the script at the absolute binary.
+  sed "s|^exec howly-drop |exec $BIN/howly-drop |" "$SRC/gnome/nautilus-script" \
+    > "$GSCRIPTS/$GSCRIPT_NAME"
+  chmod 755 "$GSCRIPTS/$GSCRIPT_NAME"
   echo "GNOME: Nautilus script installed (right-click -> Scripts)."
 fi
 
