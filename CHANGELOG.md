@@ -1,0 +1,37 @@
+# Changelog
+
+## 0.1.0 (2026-12-05)
+
+The first release.
+
+### Sending
+- Right-click a file in Dolphin (KDE) or Nautilus (GNOME) and choose
+  **Send to nearby device**. A small window lists nearby iPhones, iPads and Macs
+  as they answer; one click sends.
+- The tile you sent to turns into the howly owl, whose eyes follow the progress
+  ring until the file has arrived. Clear states for "No answer", "Declined" and
+  failures.
+- **Send in another format** from the share window: pictures as JPEG, PNG, HEIC,
+  WebP or AVIF; notes as Markdown, text or PDF; links and web pages as PDF;
+  videos as MP4, MP4 720p or just their sound. Only formats your system can
+  convert are offered, with a progress display while converting.
+- Previews for pictures, videos and PDFs.
+- `howly-drop` on the command line: live device list while searching, pick with
+  arrow keys and Enter, progress bar, `-r` resends to the last device,
+  `--clipboard` sends what you copied.
+
+### Receiving
+- A background service (`howly.service`) keeps this computer visible and puts
+  incoming files into `~/Downloads`.
+- One notification per transfer: progress while receiving, then a photo preview
+  with **Open** and **Show folder**. Readable messages when a transfer fails.
+- Links get **Open** and **Copy**. Text and pictures can go straight to the
+  clipboard, with a **Save** button to keep the file after all.
+- Accept policy: accept everything, ask each time, or only known devices.
+
+### Everyday
+- `howly` command: `send`, `list`, `name`, `reload`, `status`, `log`, `trust`.
+- `howly name "My Linux"` sets the name other devices see.
+- Recently used devices are listed first.
+- Light and dark theme, following your desktop.
+- Packages for the AUR: `howly`, `howly-kde`, `howly-gnome`.
