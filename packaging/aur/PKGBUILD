@@ -28,6 +28,7 @@ package_howly() {
   install -Dm755 src/howly-receive "$pkgdir/usr/bin/howly-receive"
   install -Dm755 src/howly-share     "$pkgdir/usr/lib/howly/howly-share"
   install -Dm644 src/howly-share.qml "$pkgdir/usr/lib/howly/howly-share.qml"
+  install -Dm644 src/howly-owl.svg    "$pkgdir/usr/lib/howly/howly-owl.svg"
   install -dm755 "$pkgdir/usr/bin"
   ln -s /usr/lib/howly/howly-share   "$pkgdir/usr/bin/howly-share"
   install -Dm644 src/icons/howly.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/howly.svg"

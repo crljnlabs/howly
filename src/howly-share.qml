@@ -292,7 +292,7 @@ Window {
                     Owl {   // the device turns into the howly owl while sending
                         id: owl
                         anchors.centerIn: parent
-                        scale: 62 / 128
+                        width: 62
                         look: tile.lookAngle
                         opacity: tile.working ? 1 : 0
                         visible: opacity > 0
@@ -448,47 +448,41 @@ Window {
 
     // the howly owl (same geometry as src/icons/howly.svg, 128 units), with
     // pupils that look in direction `look` (degrees, 0 = right, clockwise)
+    component EyeDot: Rectangle {
+        property real d
+        width: d; height: d; radius: d / 2; antialiasing: true
+    }
+
     component Owl: Item {
         id: o
         property real look: -90
-        property real reach: 7
-        readonly property real dx: reach * Math.cos(look * Math.PI / 180)
-        readonly property real dy: reach * Math.sin(look * Math.PI / 180)
+        // all geometry is in the icon's 128-unit grid, multiplied by k, so the
+        // owl is drawn at its real size (no scale transform: edges stay smooth)
+        readonly property real k: width / 128
+        readonly property real dx: 7 * k * Math.cos(look * Math.PI / 180)
+        readonly property real dy: 7 * k * Math.sin(look * Math.PI / 180)
         function blink() { blinkAnim.restart() }
-        width: 128; height: 128
+        width: 128; height: width
 
-        Rectangle {
+        Image {   // background, ears and beak: an SVG, rendered at the real pixel size
             anchors.fill: parent
-            radius: 64
-            gradient: Gradient {
-                GradientStop { position: 0; color: "#34327E" }
-                GradientStop { position: 1; color: "#17163A" }
-            }
-        }
-        Shape {   // ears
-            anchors.fill: parent
-            ShapePath {
-                fillColor: "#5D5BC0"; strokeWidth: -1
-                startX: 26; startY: 46
-                PathLine { x: 32; y: 24 } PathLine { x: 50; y: 40 } PathLine { x: 26; y: 46 }
-            }
-            ShapePath {
-                fillColor: "#5D5BC0"; strokeWidth: -1
-                startX: 102; startY: 46
-                PathLine { x: 96; y: 24 } PathLine { x: 78; y: 40 } PathLine { x: 102; y: 46 }
-            }
+            source: Qt.resolvedUrl("howly-owl.svg")
+            sourceSize: Qt.size(Math.ceil(o.width * Screen.devicePixelRatio), Math.ceil(o.height * Screen.devicePixelRatio))
+            smooth: true
         }
         Item {   // eyes
             anchors.fill: parent
-            transform: Scale { id: lid; origin.y: 60; yScale: 1 }
+            transform: Scale { id: lid; origin.y: 60 * o.k; yScale: 1 }
             Repeater {
                 model: [44, 84]
                 Item {
                     required property int modelData
-                    Rectangle { x: modelData - 20; y: 40; width: 40; height: 40; radius: 20; color: "white" }
-                    Rectangle { x: modelData - 12 + o.dx; y: 48 + o.dy; width: 24; height: 24; radius: 12; color: "#F5B83D" }
-                    Rectangle { x: modelData - 6.5 + 1.25 * o.dx; y: 53.5 + 1.25 * o.dy; width: 13; height: 13; radius: 6.5; color: "#17163A" }
-                    Rectangle { x: modelData + 0.3 + 1.25 * o.dx; y: 52.8 + 1.25 * o.dy - 3; width: 4.4; height: 4.4; radius: 2.2; color: "white" }
+                    readonly property real cx: modelData * o.k
+                    readonly property real cy: 60 * o.k
+                    EyeDot { d: 40 * o.k; x: cx - d / 2; y: cy - d / 2; color: "white" }
+                    EyeDot { d: 24 * o.k; x: cx + o.dx - d / 2; y: cy + o.dy - d / 2; color: "#F5B83D" }
+                    EyeDot { d: 13 * o.k; x: cx + 1.25 * o.dx - d / 2; y: cy + 1.25 * o.dy - d / 2; color: "#17163A" }
+                    EyeDot { d: 4.4 * o.k; x: cx + 1.25 * o.dx + 2.5 * o.k - d / 2; y: cy + 1.25 * o.dy - 3 * o.k - d / 2; color: "white" }
                 }
             }
         }
@@ -496,16 +490,6 @@ Window {
             id: blinkAnim
             NumberAnimation { target: lid; property: "yScale"; to: 0.08; duration: 90; easing.type: Easing.InQuad }
             NumberAnimation { target: lid; property: "yScale"; to: 1; duration: 140; easing.type: Easing.OutQuad }
-        }
-        Shape {   // beak: the send arrow, pointing right and a little up
-            width: 128; height: 128
-            x: 7.5; y: -4.5
-            transform: Rotation { origin.x: 64; origin.y: 92; angle: 75 }
-            ShapePath {
-                fillColor: "#F5B83D"; strokeWidth: -1
-                startX: 64; startY: 80
-                PathLine { x: 74; y: 101 } PathLine { x: 64; y: 95 } PathLine { x: 54; y: 101 } PathLine { x: 64; y: 80 }
-            }
         }
     }
 

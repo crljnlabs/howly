@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- the share window's owl without its eyes (QML draws those, they move) -->
+  <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#34327E"/><stop offset="1" stop-color="#17163A"/></linearGradient></defs>
+  <circle cx="64" cy="64" r="64" fill="url(#g)"/>
+  <path d="M26 46 L32 24 L50 40 Z" fill="#5D5BC0"/>
+  <path d="M102 46 L96 24 L78 40 Z" fill="#5D5BC0"/>
+  <path d="M64 80 L74 101 L64 95 L54 101 Z" fill="#F5B83D" transform="translate(7.5 -4.5) rotate(75 64 92)"/>
+</svg>
