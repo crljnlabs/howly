@@ -30,6 +30,8 @@ yay -S howly howly-kde
 
 <sub>Arch Linux · KDE. GNOME: <code>howly-gnome</code> · other distros and setup: <a href="#install">Install</a></sub>
 
+<sub><b>Coming to the AUR very soon.</b> Until the packages are up, <a href="#arch-linux-aur">build them from this repo</a> in two commands.</sub>
+
 </div>
 
 <br>
@@ -86,6 +88,17 @@ Tested on Arch Linux with KDE Plasma 6 and a MediaTek MT7612U USB adapter
 ## Install
 
 ### Arch Linux (AUR)
+
+> [!NOTE]
+> **The AUR packages are on their way.** AUR sign-ups are paused at the moment,
+> so `yay -S howly` doesn't find anything yet. They'll be published as soon as
+> possible. Until then, build the same packages straight from this repo
+> (owly first: `yay -S owly`):
+>
+> ```bash
+> git clone https://github.com/crljnlabs/howly && cd howly/packaging/aur
+> makepkg -s && sudo pacman -U howly-0.1.0-1-any.pkg.tar.zst howly-kde-0.1.0-1-any.pkg.tar.zst
+> ```
 
 ```bash
 yay -S howly howly-kde          # KDE / Dolphin
