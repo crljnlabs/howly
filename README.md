@@ -1,188 +1,265 @@
+<div align="center">
+
+<img src="src/icons/howly.svg" width="112" alt="howly logo: an owl whose beak is a send arrow">
+
 # howly
 
-**Share files between Linux and nearby iPhones, iPads and Macs**, built on top of
-[owly](https://github.com/t4t5/owly). It gives you:
+**Send files between Linux and your iPhone, iPad or Mac. Right-click, pick a device, done.**
 
-- a **background receiver** that drops incoming files into `~/Downloads` and
-  shows **one notification per transfer** with live progress, then
-  **Open** / **Show folder** (photos get a preview);
-- a **share window** for the file manager: nearby devices appear as they
-  answer, click one to send, a ring shows the progress;
-- a **`howly-drop`** command with a live picker (↑/↓ + Enter while it is still
-  searching), a progress bar, and a memory of recently used devices;
-- a **right-click → Send to nearby device** entry for **Dolphin** (KDE) and
-  **Nautilus** (GNOME).
+[![AUR](https://img.shields.io/aur/version/howly?label=AUR&color=5D5BC0)](https://aur.archlinux.org/pkgbase/howly)
+[![License: MIT](https://img.shields.io/badge/license-MIT-34327E)](LICENSE)
+![Linux](https://img.shields.io/badge/platform-Linux-17163A)
 
-> **Not affiliated with or endorsed by Apple.** "AirDrop" is a trademark of
-> Apple Inc.; it is used here only to describe interoperability. howly contains
-> no Apple code — it drives the open-source owly/OWL/OpenDrop stack, which
-> reimplements the protocol via reverse engineering for interoperability.
+[Install](#install) · [Features](#features) · [Usage](#usage) · [Configuration](#configuration) · [FAQ](#faq)
 
-## Packages
+<br>
 
-One repo, three packages:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/share-dark.png">
+  <img src="docs/screenshots/share-light.png" width="860" alt="The howly share window: nearby devices appear as tiles; while sending, the tile turns into the owl and a ring fills with the progress">
+</picture>
 
-| Package | What it is | Needs |
-|---|---|---|
-| `howly` | the receiver service, `howly-drop` CLI and share window (desktop-agnostic) | `owly`, `libnotify` (+ `pyside6` for the window) |
-| `howly-kde` | Dolphin right-click menu | `howly`, `pyside6` |
-| `howly-gnome` | Nautilus right-click menu (**experimental**) | `howly`, `python-nautilus` |
+</div>
 
-## What it needs
+<br>
 
-howly is glue; the radio work is owly's, so it only works where owly works:
+howly brings the "share with a nearby device" experience to the Linux desktop. It
+works with the AirDrop feature of Apple devices set to **Everyone for 10 Minutes**,
+with no app on the iPhone and no cloud in between: files go straight over Wi-Fi.
 
-- **owly** installed and pointed at a Wi-Fi card that can do **active monitor on
-  5 GHz** — set `station = "wlpXXX"` in `/etc/owly/radio.toml`, check with
-  `owly doctor` (should say `ready`).
-- a **systemd** session + a notification daemon (any desktop).
+It's built on [**owly**](https://github.com/t4t5/owly), which does the radio and
+protocol work. howly adds what makes it feel at home on a desktop: a share window,
+a right-click entry, notifications with progress, a receiver that's always on, and
+a friendly CLI.
 
-This is **not** a "runs on every Linux / every adapter" tool — the hardware and
-owly requirements are real. Tested on Arch + KDE Plasma 6 with a MediaTek
-MT7612U (`mt76x2u`). The GNOME extension is provided but untested by the author.
+## Features
+
+- **Right-click → Send to nearby device.** In Dolphin (KDE) and Nautilus (GNOME).
+  A small window opens, nearby devices appear as they answer, and a click sends.
+- **An owl that watches your upload.** The tile you sent to becomes the howly owl;
+  its eyes follow the progress ring around once until the file has arrived.
+- **Always ready to receive.** A background service puts incoming files into
+  `~/Downloads` and shows **one notification per transfer**: progress while
+  receiving, then a photo preview with **Open** and **Show folder**.
+- **Links and text, too.** Shared links get **Open** / **Copy**. Text and pictures
+  can go straight to the **clipboard**, with a **Save** button in case you want
+  the file after all.
+- **A CLI that doesn't make you wait.** `howly-drop` lists devices *while* it
+  searches: pick with ↑/↓ and Enter, watch a progress bar. `howly-drop -r`
+  resends to the last device without asking.
+- **Remembers your devices.** Devices you recently sent to or received from are
+  listed first.
+- **Your name, your choice.** `howly name "My Linux"` sets what iPhones show.
+- **Light and dark.** The share window follows your desktop theme.
+
+## Requirements
+
+howly is the friendly layer; the hard part is the radio. That has real
+requirements:
+
+- **[owly](https://github.com/t4t5/owly) ≥ 0.5.0**, pointed at a **Wi-Fi card that
+  owly supports**: it needs active monitor mode, ideally on 5 GHz. Run
+  `owly doctor`; it should end with `ready`.
+- A **systemd** user session and a notification daemon (any desktop).
+- For the share window: **PySide6** (`pyside6`).
+
+Tested on Arch Linux with KDE Plasma 6 and a MediaTek MT7612U USB adapter
+(`mt76x2u`). The GNOME menu is included but hasn't been tested by the author yet.
+Check owly's README for which Wi-Fi cards work.
 
 ## Install
 
-### Arch (AUR)
+### Arch Linux (AUR)
+
 ```bash
-yay -S howly            # core
-yay -S howly-kde        # + Dolphin menu   (optional)
-yay -S howly-gnome      # + Nautilus menu  (optional, experimental)
+yay -S howly howly-kde          # KDE / Dolphin
+yay -S howly howly-gnome        # GNOME / Nautilus (experimental)
 systemctl --user enable --now howly.service
 ```
 
-### Any distro (per-user, no root)
+Then point owly at your Wi-Fi card once: set `station = "wlpXXX"` in
+`/etc/owly/radio.toml` (your interface name from `iw dev`) and check with
+`owly doctor`.
+
+| Package | What it is |
+|---|---|
+| `howly` | receiver service, `howly-drop` CLI and the share window |
+| `howly-kde` | Dolphin right-click menu |
+| `howly-gnome` | Nautilus right-click menu (experimental) |
+
+### Any other distro (per user, no root)
+
 ```bash
 git clone https://github.com/crljnlabs/howly
-cd howly && ./install.sh          # installs core + menus for detected file managers
+cd howly && ./install.sh        # core + menus for the file managers it finds
 ```
-Uninstall: `./install.sh uninstall`
 
-## Use
+`./install.sh uninstall` removes it again. owly has to be installed separately.
 
-**Receive** — runs automatically after install/login; files go to `~/Downloads`,
-with one notification per transfer (progress, then Open / Show folder).
-`systemctl --user status howly.service` to check.
+## Usage
 
-**Send**
+**On the iPhone:** Control Center → AirDrop → **Everyone for 10 Minutes**, and keep
+it unlocked while sending.
+
+### Receive
+
+Nothing to do: once the service runs, other devices see your computer under its
+name. Incoming files land in `~/Downloads`.
+
+### Send
+
+Right-click one or more files → **Send to nearby device**. Or from a terminal:
+
+```console
+$ howly-drop Sunset.jpg
+Send Sunset.jpg (52.9KB) to …
+ ❯ 📱 Alex's iPhone
+   📱 Alex's iPad
+   💻 MacBook Pro
+
+⠼ searching nearby …   ↑↓ choose · Enter send · q cancel
+```
+
+```console
+ → 📱 Alex's iPhone
+ █████████████████░░░░░░░░░░░  61 %  1.2MB / 1.9MB
+```
+
 ```bash
-howly-drop photo.png             # live picker: ↑/↓ + Enter, devices appear as they answer
-howly-drop -r photo.png          # resend to the last device, no prompt
-howly-drop --to "Mein iPhone" a b
-howly-drop --clipboard           # send the clipboard (as a link if it's a URL, else as text)
-howly-drop --list                # show who is nearby + recently used
+howly-drop -r photo.png            # resend to the last device, no picker
+howly-drop --to "Alex's iPhone" a b
+howly-drop --clipboard             # send the clipboard (a URL is sent as a link)
+howly-drop --list                  # who's nearby, and recently used devices
 ```
-…or right-click a file → **Send to nearby device (howly)** (Dolphin, or Nautilus →
-Scripts).
 
-howly remembers devices you successfully send to or receive from for ~10 minutes,
-so repeat transfers skip the picker (`-r`, or they appear first in the list).
-On the Apple device set AirDrop to **"Everyone for 10 Minutes"** and keep it awake.
-**"Contacts Only" can't work:** an iPhone in that mode only answers senders that
-carry an identity Apple signed for their Apple ID, which a Linux computer can't
-get (owly's `docs/SPEC.md`, §7). Sending *from* the iPhone to Linux should not
-be affected, since that setting decides who may send *to* the iPhone (not yet
-verified on a device).
+### Handy commands
 
-## Clipboard & configuration
+```bash
+howly name "My Linux"   # the name nearby devices see (receiving and sending)
+howly reload            # apply changes to howly.conf
+howly status            # is the receiver running?
+howly log               # follow the receiver's log
+```
 
-Received **text** (`.txt`/`.text`/`.md`) and **pictures** can go to the
-clipboard. Set `TEXT_ACTION` / `IMAGE_ACTION` in the config
-(`~/.config/howly/howly.conf` per user, `/etc/howly/howly.conf` system-wide),
-then run `howly reload`:
+## Configuration
 
-| value | behaviour |
+Per user: `~/.config/howly/howly.conf`; system-wide: `/etc/howly/howly.conf`.
+Run `howly reload` after editing.
+
+| Key | Default | What it does |
+|---|---|---|
+| `HOWLY_DIR` | `~/Downloads` | where received files go |
+| `HOWLY_NAME` | host name | the name others see (or use `howly name`) |
+| `ACCEPT_MODE` | `auto` | `auto`, `ask` or `known` (see [Trust](#who-can-send-me-files)) |
+| `TEXT_ACTION` | `ask` | what to do with received text |
+| `IMAGE_ACTION` | `file` | what to do with received pictures |
+
+`TEXT_ACTION` and `IMAGE_ACTION` take:
+
+| Value | Behaviour |
 |---|---|
-| `file` | just save the file (default for pictures; headless-friendly) |
-| `clipboard` | clipboard only; the notification has a **Save** button (the file is kept for a day, so Save still works) |
-| `clipboard_and_file` | save the file and copy it |
-| `ask` | a dialog decides (default for text) |
+| `file` | save the file |
+| `clipboard` | copy only; the notification has a **Save** button (the file is kept for a day) |
+| `clipboard_and_file` | save it and copy it |
+| `ask` | a dialog decides each time |
 
-Received-file notifications have **Open** and **Show folder** buttons.
+The clipboard needs `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11).
 
-The same config sets `HOWLY_DIR` (download folder) and `HOWLY_NAME` (the name
-others see). Clipboard support needs **wl-clipboard** (Wayland) or **xclip/xsel**
-(X11) and a running display — on a true headless server use `…_ACTION=file`.
+### Who can send me files?
 
-## Why a `.desktop` file?
-
-The right-click entry is not a program — it is a small descriptor that tells the
-file manager *"show an action called ‘Send to nearby device’, and run `howly-drop`
-when it's clicked"*. KDE calls these KIO ServiceMenus (`.desktop`); GNOME uses
-Nautilus scripts or a `nautilus-python` extension. That's all `howly-kde` /
-`howly-gnome` ship.
-
-**Entry missing in Dolphin?** Restart Dolphin after installing (`killall dolphin`)
-and check *Settings → Configure Dolphin → Context Menu*. With the per-user
-`install.sh` the entry runs `~/.local/bin/howly-drop` by absolute path, because
-Dolphin started from Plasma usually doesn't have `~/.local/bin` on its `PATH`.
-
-## Handy commands & reloading config
+By default, everyone in range whose device shows yours can send
+(`ACCEPT_MODE=auto`). With `ask`, every file waits in a quarantine folder until you
+accept it. With `known`, trusted senders go straight through and everyone else is
+asked:
 
 ```bash
-howly send FILE...   # = howly-drop (also --clipboard, -r, --to)
-howly list           # nearby / recently used devices
-howly name "My Linux"  # the name iPhones show for this computer (also when sending)
-howly reload         # apply howly.conf changes (restarts the receiver)
-howly status         # receiver status      howly log   # follow the log
+howly trust "Alex's iPhone"     # always accept this device
+howly trusted                   # list trusted devices
+howly untrust "Alex's iPhone"   # remove it again
 ```
 
-## owly version
+`known` matches the device **name**, which can be spoofed. It saves you prompts;
+it is not a security boundary. Spoof-proof trust needs owly to expose the sender's
+key fingerprint, requested upstream in
+[t4t5/owly#159](https://github.com/t4t5/owly/issues/159).
 
-howly parses owly's command output, so it is tested against a specific owly
-version (currently **0.5.0**). If a newer owly changes that output, howly prints
-a one-line note; parsing may need a small update. The package requires
-`owly>=0.5.0`.
+## FAQ
 
-If an owly update ever breaks howly, you can pin owly back to the tested version
-until howly catches up — build that tag from source:
+<details>
+<summary><b>Does it work with “Contacts Only”?</b></summary>
+
+Sending **to** an iPhone set to Contacts Only can't work. Such an iPhone only
+answers senders that carry an identity Apple signed for their Apple ID, and a
+Linux computer can't get one (owly's `docs/SPEC.md`, §7). Use **Everyone for 10
+Minutes**. Sending **from** the iPhone to Linux should not be affected, because that
+setting decides who may send *to* the iPhone; this hasn't been verified on a
+device yet.
+</details>
+
+<details>
+<summary><b>Why does the tile say “No answer” although the iPhone still asks?</b></summary>
+
+owly 0.5.0 stops waiting for Accept/Decline after 20 seconds, but the iPhone keeps
+asking. Tap Decline on the iPhone and send again.
+</details>
+
+<details>
+<summary><b>Can the iPhone show the owl instead of a generic icon?</b></summary>
+
+No. A receiver only tells the iPhone a device model, and the iPhone picks one of
+its own built-in symbols for it. Pictures are only shown for contacts.
+</details>
+
+<details>
+<summary><b>The entry is missing from Dolphin's right-click menu.</b></summary>
+
+Restart Dolphin (`killall dolphin`) and check *Settings → Configure Dolphin →
+Context Menu*. With the per-user `install.sh`, the entry calls
+`~/.local/bin/howly-drop` by its full path, because Dolphin started from Plasma
+usually doesn't have `~/.local/bin` on its `PATH`.
+</details>
+
+<details>
+<summary><b>An owly update broke howly.</b></summary>
+
+howly reads owly's command output and is tested against owly **0.5.0**; the
+receiver logs a note when it sees another version (`howly log`). Until howly catches up, you can go back to
+the tested version:
+
 ```bash
 git clone https://github.com/t4t5/owly && cd owly
-git checkout v0.5.0
-makepkg -si
+git checkout v0.5.0 && makepkg -si
 ```
-(or reinstall a cached package with `pacman -U`). Then it won't upgrade until you
-choose to.
+</details>
 
-## Accepting files (trust)
+## How it works
 
-By default the receiver accepts from anyone (`ACCEPT_MODE=auto`). You can gate it
-in `howly.conf`:
-
-| `ACCEPT_MODE` | behaviour |
-|---|---|
-| `auto` (default) | accept everyone straight into `~/Downloads` |
-| `ask` | hold each file, pop a dialog to accept or reject |
-| `known` | auto-accept trusted senders, ask for the rest |
-
-Manage trusted senders:
-```bash
-howly trust "Mein iPhone"     # or answer "always accept" at the first prompt
-howly trusted                 # list    howly untrust "Mein iPhone"   # remove
+```
+ Dolphin / Nautilus ─┐
+ howly-drop (CLI) ───┼─▶ owly send ─┐
+                     │              ├─▶ owlyd ─▶ Wi-Fi card (AWDL) ─▶ iPhone · iPad · Mac
+ howly.service ──────┴─▶ owly receive ┘
+   └─ notifications, clipboard, ~/Downloads
 ```
 
-**Honest limitation:** `known` matches the device **name**, which an attacker can
-spoof — so it is a *convenience* (fewer prompts), **not** a security boundary.
-Real, spoof-proof device trust needs owly to expose the sender's key fingerprint
-(trust-on-first-use, like SSH `known_hosts`); requested upstream in
-[t4t5/owly#159](https://github.com/t4t5/owly/issues/159). In `ask`/`known` mode
-files first land in a quarantine folder
-(`~/.cache/howly/inbox`) and only move to `~/Downloads` once accepted.
+owly speaks Apple's Wi-Fi link (AWDL) and the sharing protocol on top of it. howly
+runs owly's commands, reads their output, and turns it into windows, notifications
+and files. It contains no Apple code.
 
-## Publishing to the AUR (for maintainers)
+## Credits
 
-The GitHub repo holds the source; the AUR holds the `PKGBUILD`. To publish:
+- [owly](https://github.com/t4t5/owly) by t4t5: the AWDL and sharing stack howly
+  builds on.
+- [OWL](https://github.com/seemoo-lab/owl) and
+  [OpenDrop](https://github.com/seemoo-lab/opendrop) by the Secure Mobile
+  Networking Lab (SEEMOO), TU Darmstadt: the research that made this possible.
 
-1. Tag a release on GitHub (`v0.1.0`) so the `source=` tarball URL resolves.
-2. In `packaging/aur/`, set the real `url=` and generate metadata:
-   `makepkg --printsrcinfo > .SRCINFO`.
-3. Push `PKGBUILD`, `.SRCINFO` and `howly.install` to
-   `ssh://aur@aur.archlinux.org/howly.git`.
+## Legal
 
-A single `PKGBUILD` with `pkgname=('howly' 'howly-kde' 'howly-gnome')` yields all
-three packages under one AUR base.
+howly is **not affiliated with or endorsed by Apple Inc.** AirDrop, iPhone, iPad
+and Mac are trademarks of Apple Inc., used here only to describe compatibility.
 
-## License
+howly is MIT-licensed ([LICENSE](LICENSE)). owly is MIT; OWL and OpenDrop are
+GPLv3. howly only runs `owly` as a separate program.
 
-MIT (this project). owly is MIT; OWL and OpenDrop are GPLv3. howly only invokes
-`owly` as a separate program.
+Maintainers: see [docs/RELEASING.md](docs/RELEASING.md) for publishing to the AUR.

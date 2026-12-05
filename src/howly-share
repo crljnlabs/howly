@@ -369,6 +369,12 @@ def main():
             win.grabWindow().save(path)
             app.quit()
         QTimer.singleShot(int(float(secs) * 1000), shoot)
+        # ...and HOWLY_SHARE_SNAPSHOT_SEND=NAME:SECONDS clicks a device first
+        # (used for the README screenshots).
+        click = os.environ.get("HOWLY_SHARE_SNAPSHOT_SEND")
+        if click:
+            who, _, at = click.rpartition(":")
+            QTimer.singleShot(int(float(at) * 1000), lambda: backend.send(who))
 
     rc = app.exec()
     backend.cancel()

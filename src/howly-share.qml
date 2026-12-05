@@ -84,9 +84,7 @@ Window {
             if (state === "looking") lookingHint.restart()
             else lookingHint.stop()
             if (state === "done") { win.notice = ""; win.closeSoon(1400) }
-            if (state === "declined") win.notice = name + " declined."
-            if (state === "unanswered")
-                win.notice = name + " didn't answer in time. If it still asks, tap Decline there, then try again."
+            if (state === "declined" || state === "unanswered") win.notice = ""   // the tile says it
             if (state === "failed") win.notice = name + " didn't answer. On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
         }
     }
