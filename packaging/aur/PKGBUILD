@@ -13,7 +13,7 @@ sha256sums=('7250194e918ca5a0aed0b86749fb912a4b34e3c0b9c5987b0fbb984fdbc9c28b')
 package_howly() {
   pkgdesc="Receiver service, the 'howly-drop' send CLI and the share window (desktop-agnostic). Not affiliated with Apple."
   depends=('owly>=0.5.0' 'libnotify')
-  optdepends=('pyside6: the graphical share window (right-click menu)'
+  optdepends=('pyside6: the graphical share window and progress bars in Plasma'
               'kdialog: native KDE dialogs for the text prompt'
               'zenity: GTK dialogs/progress as a fallback without pyside6'
               'wl-clipboard: clipboard send/receive on Wayland'
@@ -36,6 +36,7 @@ package_howly() {
   install -Dm755 src/howly-share     "$pkgdir/usr/lib/howly/howly-share"
   install -Dm644 src/howly-share.qml "$pkgdir/usr/lib/howly/howly-share.qml"
   install -Dm644 src/howly-owl.svg    "$pkgdir/usr/lib/howly/howly-owl.svg"
+  install -Dm755 src/howly-progress   "$pkgdir/usr/lib/howly/howly-progress"
   install -dm755 "$pkgdir/usr/bin"
   ln -s /usr/lib/howly/howly-share   "$pkgdir/usr/bin/howly-share"
   install -Dm644 src/icons/howly.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/howly.svg"

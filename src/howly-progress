@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Show an incoming transfer as a Plasma job: progress bar, speed, file count.
+
+Plasma draws real progress bars only for "jobs" (the same view Dolphin uses for
+copies), not for plain notifications. A job lives as long as the D-Bus
+connection that asked for it, so this runs for the whole transfer:
+
+    howly-progress --check                      exit 0 if Plasma's job view is there
+    howly-progress DIR STATE SENDER             watch until SIGTERM
+
+DIR is owly's --dir; owly writes an upload into DIR/.owly-staging-* and moves
+the files out only when all have arrived. STATE is written by howly-receive:
+line 1 the offered bytes, line 2 the number of offered files.
+
+On SIGTERM the job ends quietly (it is "transient", so Plasma removes it without
+a "finished" notice); howly-receive then shows its own "Received" notification.
+"""
+import os
+import signal
+import sys
+import time
+
+try:
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtDBus import QDBusConnection, QDBusMessage
+except ImportError:
+    sys.exit(2)
+
+SERVICE = "org.kde.JobViewServer"
+
+
+def call(bus, path, iface, method, *args):
+    m = QDBusMessage.createMethodCall(SERVICE, path, iface, method)
+    m.setArguments(list(args))
+    return bus.call(m)
+
+
+def ok(reply):
+    return reply.type() == QDBusMessage.MessageType.ReplyMessage
+
+
+def staging_info(recv_dir):
+    """(bytes so far, files started, name of the file being written)"""
+    try:
+        stages = [os.path.join(recv_dir, n) for n in os.listdir(recv_dir)
+                  if n.startswith(".owly-staging-")]
+    except OSError:
+        return 0, 0, ""
+    if not stages:
+        return 0, 0, ""
+    stage = max(stages, key=lambda p: os.stat(p).st_mtime)
+    size, count, newest, newest_t = 0, 0, "", -1.0
+    for root, _dirs, files in os.walk(stage):
+        for f in files:
+            try:
+                st = os.stat(os.path.join(root, f))
+            except OSError:
+                continue
+            size += st.st_size
+            count += 1
+            if st.st_mtime > newest_t:
+                newest, newest_t = f, st.st_mtime
+    return size, count, newest
+
+
+def read_state(path):
+    try:
+        with open(path) as fh:
+            total = int(fh.readline().strip() or 0)
+            files = int(fh.readline().strip() or 0)
+        return total, files
+    except (OSError, ValueError):
+        return 0, 0
+
+
+def main():
+    app = QCoreApplication(sys.argv[:1])  # noqa: F841  (QtDBus wants an app object)
+    bus = QDBusConnection.sessionBus()
+    if not bus.isConnected():
+        sys.exit(2)
+
+    if sys.argv[1:] == ["--check"]:
+        # asked of the bus itself, not of SERVICE
+        m = QDBusMessage.createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                          "org.freedesktop.DBus", "NameHasOwner")
+        m.setArguments([SERVICE])
+        r = bus.call(m)
+        sys.exit(0 if ok(r) and r.arguments() and r.arguments()[0] else 1)
+
+    if len(sys.argv) != 4:
+        sys.exit(64)
+    recv_dir, state, sender = sys.argv[1:4]
+
+    r = call(bus, "/JobViewServer", "org.kde.JobViewServerV2", "requestView",
+             "howly", 0, {"transient": True, "immediate": True})
+    if not ok(r) or not r.arguments():
+        sys.exit(1)
+    job = r.arguments()[0].path()
+
+    def update(props):
+        r = call(bus, job, "org.kde.JobViewV3", "update", props)
+        if not ok(r):
+            print("howly-progress:", r.errorMessage(), file=sys.stderr)
+
+    def finish(*_):
+        call(bus, job, "org.kde.JobViewV2", "terminate", "")
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, finish)
+    signal.signal(signal.SIGINT, finish)
+
+    update({"title": f"Receiving from {sender}",
+            "descriptionLabel1": "From", "descriptionValue1": sender,
+            "destUrl": "file://" + os.path.abspath(recv_dir)})
+
+    last_size, last_t, speed, last_sent = 0, time.monotonic(), 0.0, None
+    while True:
+        total, nfiles = read_state(state)
+        size, started, current = staging_info(recv_dir)
+        now = time.monotonic()
+        if size >= last_size and now > last_t:
+            rate = (size - last_size) / (now - last_t)
+            speed = rate if speed == 0 else 0.7 * speed + 0.3 * rate
+        last_size, last_t = size, now
+
+        props = {"processedBytes": size}
+        if total > 0:
+            props["totalBytes"] = total
+            props["percent"] = min(99, size * 100 // total)
+        if nfiles > 1:
+            props["totalFiles"] = nfiles
+            props["processedFiles"] = max(0, started - 1)
+        if current:
+            label = current if nfiles <= 1 else f"{current} ({max(started, 1)} of {nfiles})"
+            props["descriptionLabel2"] = "File"
+            props["descriptionValue2"] = label
+        props["speed"] = int(speed)
+        if props != last_sent:
+            update(props)
+            last_sent = props
+        time.sleep(0.7)
+
+
+if __name__ == "__main__":
+    main()

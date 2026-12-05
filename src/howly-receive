@@ -148,13 +148,21 @@ notify_held() {   # clipboard-only item: "copied" notification with a Save butto
     fi ) &
 }
 
-# --- one progress notification per incoming transfer --------------------------
+# --- progress of an incoming transfer -----------------------------------------
 # owly writes an upload into a ".owly-staging-*" folder inside --dir and moves
 # it out when done (owly's staging code), so the staged bytes
-# against the offered sizes give the progress. Plasma draws the "value" hint as
-# a progress bar; other servers just show the percentage in the text.
+# against the offered sizes give the progress. In Plasma, howly-progress shows
+# it as a job (progress bar, speed, file count); elsewhere a notification shows
+# the percentage in its text.
 RUN_DIR="${XDG_RUNTIME_DIR:-/tmp}/howly-$UID"; mkdir -p "$RUN_DIR"
-RX_STATE="$RUN_DIR/rx-state"     # line 1: total offered bytes, line 2: label
+RX_STATE="$RUN_DIR/rx-state"     # line 1: offered bytes, 2: offered files, 3: label
+PROGRESS=""
+for _p in "$(dirname "$(readlink -f "$0")")/howly-progress" \
+          "$HOME/.local/lib/howly/howly-progress" /usr/lib/howly/howly-progress; do
+  [[ -x "$_p" ]] && { PROGRESS="$_p"; break; }
+done
+USE_JOBS=0
+[[ -n "$PROGRESS" ]] && timeout 10 "$PROGRESS" --check 2>/dev/null && USE_JOBS=1
 
 close_notification() {
   [[ -n "${1:-}" ]] && gdbus call --session --dest org.freedesktop.Notifications \
@@ -166,15 +174,15 @@ progress_open() {   # print the new notification's id
     "Receiving from $1" "$2" 2>/dev/null || true
 }
 progress_watch() {   # runs in the background until killed
-  local nid="$1" sender="$2" last=-1 total label stage size pct
+  local nid="$1" sender="$2" last="" total nfiles label stage size pct
   while sleep 0.7; do
-    { read -r total; read -r label; } < "$RX_STATE" 2>/dev/null || continue
+    { read -r total; read -r nfiles; read -r label; } < "$RX_STATE" 2>/dev/null || continue
     [[ "$total" =~ ^[0-9]+$ ]] && (( total > 0 )) || continue
     stage="$(ls -dt "$recv_dir"/.owly-staging-* 2>/dev/null | head -n1)"
     [[ -n "$stage" ]] || continue
     size="$(find "$stage" -type f -printf '%s\n' 2>/dev/null | awk '{s+=$1} END{print s+0}')"
     pct=$(( size * 100 / total )); (( pct > 99 )) && pct=99
-    (( pct == last )) && continue; last=$pct
+    [[ "$pct $label" == "$last" ]] && continue; last="$pct $label"
     notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" -r "$nid" -t 0 -h "int:value:$pct" \
       "Receiving from $sender" "$label · $pct %" 2>/dev/null || true
   done
@@ -306,8 +314,10 @@ while kill -0 "$RADIO_PID" 2>/dev/null; do
         n_items=$((n_items + 1)); total=$((total + ${sz:-0}))
         [[ -n "$first" ]] || first="$f"
         label="$first"; (( n_items > 1 )) && label="$first + $((n_items - 1)) more"
-        printf '%s\n%s\n' "$total" "$label" > "$RX_STATE"
-        if [[ -z "$nid" ]]; then
+        printf '%s\n%s\n%s\n' "$total" "$n_items" "$label" > "$RX_STATE"
+        if (( USE_JOBS )); then
+          [[ -n "$mon" ]] || { "$PROGRESS" "$recv_dir" "$RX_STATE" "$sender" & mon=$!; }
+        elif [[ -z "$nid" ]]; then
           nid="$(progress_open "$sender" "$label")"
           [[ -n "$nid" ]] && { progress_watch "$nid" "$sender" & mon=$!; }
         fi

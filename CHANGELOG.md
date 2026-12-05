@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Receiving in Plasma shows a real progress bar with speed and file count
+  ("2 of 3"), the same view Dolphin uses for copies. Other desktops keep the
+  percentage in the notification.
+- With several files, the notification now names the file being received.
+
 ## 0.1.0 (2026-12-05)
 
 The first release.
