@@ -715,8 +715,44 @@ class Backend(QObject):
             self.sender = None
 
 
-def payload_info(files, url):
-    """title, subtitle, thumbnail URL (images) and theme icon for the header."""
+def preview_image(f, mime, scratch):
+    """A picture for the header: the file itself for pictures, a frame for
+    videos (ffmpeg), the first page for PDFs (Qt PDF); "" if none."""
+    if mime.startswith("image/"):
+        return os.path.abspath(f) if QImageReader(f).canRead() else ""
+    out = os.path.join(scratch, "preview.png")
+    if mime.startswith("video/") and shutil.which("ffmpeg"):
+        for at in ("1", "0"):                     # 1 s in; very short clips: the first frame
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                                "-ss", at, "-i", f, "-frames:v", "1", "-vf", "scale=320:-2", out],
+                               capture_output=True, timeout=10)
+            if r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) > 0:
+                return out
+        return ""
+    if mime == "application/pdf":
+        try:
+            from PySide6.QtPdf import QPdfDocument
+            doc = QPdfDocument()
+            if doc.load(f) == QPdfDocument.Error.None_ and doc.pageCount() > 0:
+                page = doc.pagePointSize(0)
+                h = 288                                   # the whole first page, on a square
+                w = max(1, int(h * page.width() / max(page.height(), 1)))
+                img = doc.render(0, QSize(w, h))
+                bg = QImage(320, 320, QImage.Format.Format_RGB32)
+                bg.fill(QColor("#D9D8E3"))
+                p = QPainter(bg)
+                p.fillRect((320 - w) // 2, 16, w, h, QColor("white"))   # pages render transparent
+                p.drawImage((320 - w) // 2, 16, img)
+                p.end()
+                if bg.save(out):
+                    return out
+        except Exception:
+            pass
+    return ""
+
+
+def payload_info(files, url, scratch):
+    """title, subtitle, thumbnail path and theme icon for the header."""
     if url:
         host = QUrl(url).host() or url
         return host, url, "", "internet-web-browser"
@@ -725,8 +761,10 @@ def payload_info(files, url):
         return f"{len(files)} files", human(total), "", "folder-documents"
     f = files[0]
     mime = QMimeDatabase().mimeTypeForFile(f)
-    thumb = os.path.abspath(f) \
-        if mime.name().startswith("image/") and QImageReader(f).canRead() else ""
+    try:
+        thumb = preview_image(f, mime.name(), scratch)
+    except Exception:                         # a preview is nice, never required
+        thumb = ""
     return os.path.basename(f), f"{mime.comment()} · {human(total)}", thumb, mime.iconName()
 
 
@@ -777,7 +815,8 @@ def main():
     if theme in ("dark", "light"):
         dark = theme == "dark"
 
-    title, subtitle, thumb, icon = payload_info(files, a.url)
+    scratch = tempfile.mkdtemp(prefix="howly-preview-")
+    title, subtitle, thumb, icon = payload_info(files, a.url, scratch)
     formats, formats_note = format_options(items)
     backend = Backend(payload, a.to, files, title, subtitle)
 
@@ -830,6 +869,7 @@ def main():
     backend.cancel()
     if backend.conv_dir:
         shutil.rmtree(backend.conv_dir, ignore_errors=True)
+    shutil.rmtree(scratch, ignore_errors=True)
     if a.cleanup:
         shutil.rmtree(a.cleanup, ignore_errors=True)
     return rc
