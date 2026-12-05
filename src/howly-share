@@ -630,10 +630,10 @@ class Backend(QObject):
     def send(self, name):
         if self.sender or self.pending:
             return
-        if self.converter:                 # send once the conversion is done
-            self._stop_search()
+        if self.converter:                 # owly starts only once the copy is ready,
+            self._stop_search()            # so its 20 s accept timer can't run out early
             self.sending_to, self.pending = name, name
-            self._set("looking", 0.0, "")
+            self._set("preparing", 0.0, "")
             return
         self._start_send(name)
 

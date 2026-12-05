@@ -104,7 +104,7 @@ Window {
             devices.setProperty(i, "phase", state)
             devices.setProperty(i, "progress", progress)
             devices.setProperty(i, "detail", detail)
-            win.busy = (state === "looking" || state === "asking" || state === "sending")
+            win.busy = (state === "preparing" || state === "looking" || state === "asking" || state === "sending")
             if (state === "looking") lookingHint.restart()
             else lookingHint.stop()
             if (state === "done") { win.notice = ""; win.closeSoon(1400) }
@@ -465,7 +465,7 @@ Window {
                 required property real progress
                 required property string detail
                 readonly property bool active: phase !== "idle"
-                readonly property bool working: phase === "looking" || phase === "asking" || phase === "sending"
+                readonly property bool working: phase === "preparing" || phase === "looking" || phase === "asking" || phase === "sending"
                 // the owl's pupils look at the head of the ring: the spinner's
                 // tip while connecting, the progress tip while sending
                 property real shownProgress: progress
@@ -551,7 +551,7 @@ Window {
                     Shape {   // indeterminate while looking / waiting for accept
                         id: spinner
                         anchors.fill: parent
-                        visible: tile.phase === "looking" || tile.phase === "asking"
+                        visible: tile.phase === "preparing" || tile.phase === "looking" || tile.phase === "asking"
                         ShapePath {
                             strokeColor: win.cAccent; strokeWidth: 3; fillColor: "transparent"
                             capStyle: ShapePath.RoundCap
@@ -590,6 +590,9 @@ Window {
                     font.pixelSize: 11
                     text: {
                         switch (tile.phase) {
+                        case "preparing": return win.convertPct > 0 && win.convertPct < 1
+                                                 ? "Converting " + Math.round(win.convertPct * 100) + " %"
+                                                 : "Converting …"
                         case "looking":  return "Connecting …"
                         case "asking":   return "Waiting …"
                         case "sending":  return Math.round(tile.progress * 100) + " %"
