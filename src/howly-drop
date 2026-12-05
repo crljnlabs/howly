@@ -10,6 +10,15 @@
 #   howly-drop --list                 # just list who is nearby
 set -uo pipefail
 
+# The app icon as a file path: Plasma doesn't always resolve the icon name
+# "howly" (it then shows a generic file symbol), but it always shows a file.
+HOWLY_ICON=howly
+for _d in "${XDG_DATA_HOME:-$HOME/.local/share}" ${XDG_DATA_DIRS//:/ } /usr/local/share /usr/share; do
+  if [[ -f "$_d/icons/hicolor/scalable/apps/howly.svg" ]]; then
+    HOWLY_ICON="$_d/icons/hicolor/scalable/apps/howly.svg"; break
+  fi
+done
+
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 GUI=0; TARGET=""; LIST_ONLY=0; AGAIN=0; CLIPBOARD=0
 LIST_SECONDS=8                     # --list / non-interactive search time
@@ -60,7 +69,7 @@ done
 
 msg() {   # user feedback: notification in GUI mode, stderr otherwise
   if [[ $GUI -eq 1 ]] && command -v notify-send >/dev/null; then
-    notify-send -a howly -h string:desktop-entry:howly "$1"
+    notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" "howly" "$1"
   else
     echo "$1" >&2
   fi
@@ -384,8 +393,8 @@ if [[ $GUI -eq 1 ]]; then
   fi
   [[ -n "$TARGET" ]] || pick_zenity
   send_zenity "${payload[@]}"; rc=$?
-  if [[ $rc -eq 0 ]]; then remember "$TARGET"; notify-send -a howly -h string:desktop-entry:howly "Sent to $TARGET"
-  else notify-send -a howly -h string:desktop-entry:howly "Sending to $TARGET failed"; fi
+  if [[ $rc -eq 0 ]]; then remember "$TARGET"; notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" "Sent to $TARGET"
+  else notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" "Sending to $TARGET failed"; fi
   exit $rc
 fi
 

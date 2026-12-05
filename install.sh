@@ -59,8 +59,11 @@ install -Dm644 "$SRC/icons/howly-symbolic.svg" "$ICONS/symbolic/apps/howly-symbo
 touch "$ICONS" 2>/dev/null || true
 # Hidden app entry: lets notifications show howly's name and icon.
 mkdir -p "$APPS"
-sed "s|^Exec=howly-drop |Exec=$BIN/howly-drop |" "$SRC/howly.desktop" > "$APPS/howly.desktop"
+# Icon as a path: Plasma's notification header doesn't always find the name.
+sed -e "s|^Exec=howly-drop |Exec=$BIN/howly-drop |" \
+    -e "s|^Icon=howly\$|Icon=$ICONS/scalable/apps/howly.svg|" "$SRC/howly.desktop" > "$APPS/howly.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
+command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true   # KDE's app cache
 # Sample config (don't clobber an existing one).
 [[ -f "$CONFDIR/howly.conf" ]] || install -m 644 "$SRC/howly.conf" "$CONFDIR/howly.conf"
 # Point the user service at the per-user binary path.
