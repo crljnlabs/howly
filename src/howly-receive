@@ -20,7 +20,7 @@ DIR="${AIRDROP_DIR:-$HOME/Downloads}"
 NAME="${AIRDROP_NAME:-$(uname -n)}"
 ACCEPT_MODE="${ACCEPT_MODE:-auto}"
 TEXT_ACTION="${TEXT_ACTION:-ask}"
-IMAGE_ACTION="${IMAGE_ACTION:-file}"   # file | clipboard | ask (copy image to clipboard too)
+IMAGE_ACTION="${IMAGE_ACTION:-file}"   # file | clipboard | clipboard_and_file | ask
 TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
 RECENT="$CACHE_DIR/recent"
@@ -92,11 +92,12 @@ handle_image() {   # optionally also copy a received image to the clipboard (kee
   local path="$1" sender="$2" action="$IMAGE_ACTION"
   [[ "$action" == file ]] && return
   if [[ "$action" == ask ]]; then
-    ask_yesno "Image \"$(basename "$path")\" from $sender.\nCopy to clipboard too?" && action=clipboard || action=file
+    ask_yesno "Image \"$(basename "$path")\" from $sender.\nCopy to clipboard too?" && action=clipboard_and_file || action=file
   fi
-  [[ "$action" == clipboard ]] || return
+  case "$action" in clipboard|clipboard_and_file) ;; *) return ;; esac
   if img_clip_copy "$(img_mime "$path")" < "$path"; then
     notify "Image from $sender copied to clipboard"
+    [[ "$action" == clipboard ]] && rm -f "$path"   # clipboard-only: drop the file
   else
     notify "No image clipboard tool (install wl-clipboard); kept the file"
   fi

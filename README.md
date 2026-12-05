@@ -86,9 +86,9 @@ Set `TEXT_ACTION` in the config (`/etc/howly/howly.conf` system-wide, or
 | `clipboard` | copy to clipboard, drop the file — no dialog |
 | `file` | always keep the file — headless-friendly |
 
-Received **images** can also go to the clipboard — set `IMAGE_ACTION=clipboard`
-(or `ask`); unlike text, the file is kept. Received-file notifications have
-**Open** and **Show folder** buttons.
+Received **images** can also go to the clipboard — `IMAGE_ACTION=clipboard`
+(clipboard only), `clipboard_and_file` (both), or `ask`. Received-file
+notifications have **Open** and **Show folder** buttons.
 
 The same config sets `AIRDROP_DIR` (download folder) and `AIRDROP_NAME` (the name
 others see). Clipboard support needs **wl-clipboard** (Wayland) or **xclip/xsel**
@@ -148,9 +148,9 @@ howly trusted                 # list    howly untrust "Mein iPhone"   # remove
 **Honest limitation:** `known` matches the device **name**, which an attacker can
 spoof — so it is a *convenience* (fewer prompts), **not** a security boundary.
 Real, spoof-proof device trust needs owly to expose the sender's key fingerprint
-(trust-on-first-use, like SSH `known_hosts`); there's a draft feature request in
-[`docs/owly-trust-feature-request.md`](docs/owly-trust-feature-request.md). In
-`ask`/`known` mode files first land in a quarantine folder
+(trust-on-first-use, like SSH `known_hosts`); requested upstream in
+[t4t5/owly#159](https://github.com/t4t5/owly/issues/159). In `ask`/`known` mode
+files first land in a quarantine folder
 (`~/.cache/howly/inbox`) and only move to `~/Downloads` once accepted.
 
 ## Publishing to the AUR (for maintainers)
