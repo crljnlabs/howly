@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# howly-drop — send files or links to nearby Apple devices (via owly), with a
+# howly-drop: send files or links to nearby Apple devices (via owly), with a
 # live device picker, a progress bar, and a short memory of recent devices.
 #
 #   howly-drop photo.png              # pick a device (↑/↓ + Enter), devices appear live
@@ -10,6 +10,15 @@
 #   howly-drop --list                 # just list who is nearby
 set -uo pipefail
 
+# The app icon as a file path: notification servers always find a file, even
+# when their icon cache doesn't know the name "howly" yet.
+HOWLY_ICON=howly
+for _d in "${XDG_DATA_HOME:-$HOME/.local/share}" ${XDG_DATA_DIRS//:/ } /usr/local/share /usr/share; do
+  if [[ -f "$_d/icons/hicolor/scalable/apps/howly.svg" ]]; then
+    HOWLY_ICON="$_d/icons/hicolor/scalable/apps/howly.svg"; break
+  fi
+done
+
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 GUI=0; TARGET=""; LIST_ONLY=0; AGAIN=0; CLIPBOARD=0
 LIST_SECONDS=8                     # --list / non-interactive search time
@@ -19,17 +28,16 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
 RECENT="$CACHE_DIR/recent"
 RECENT_WINDOW=600                  # seconds a device stays "recent" (~10 min)
 TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
-HINT_EVERYONE="On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
+HINT_EVERYONE="On the iPhone, set receiving to Everyone for 10 Minutes in Control Center."
 mkdir -p "$CACHE_DIR"
 
 # The name the iPhone shows ("<name> would like to share"): HOWLY_NAME from the
-# environment, else howly.conf (user over system, HOWLY_NAME over the old
-# AIRDROP_NAME), else owly's default, the host name.
+# environment, else howly.conf (user over system), else owly's default, the
+# host name.
 conf_name() {
   local f line v=""
   for f in /etc/howly/howly.conf "${XDG_CONFIG_HOME:-$HOME/.config}/howly/howly.conf"; do
     [[ -r "$f" ]] || continue
-    line="$(grep -E '^AIRDROP_NAME=' "$f" | tail -n1)"; [[ -n "$line" ]] && v="${line#*=}"
     line="$(grep -E '^HOWLY_NAME=' "$f" | tail -n1)";   [[ -n "$line" ]] && v="${line#*=}"
   done
   v="${v#\"}"; v="${v%\"}"; printf '%s' "$v"
@@ -40,7 +48,7 @@ NAME_ARGS=(); [[ -n "$MY_NAME" ]] && NAME_ARGS=(--name "$MY_NAME")
 owly_version_note() {   # warn (don't fail) if owly differs from the tested version
   local v; v="$(owly --version 2>/dev/null | awk '{print $NF}')"
   [[ -n "$v" && "$v" != "$TESTED_OWLY" ]] && \
-    echo "note: howly was tested with owly $TESTED_OWLY; found owly $v — if browse/send parsing looks off, that's why." >&2
+    echo "note: howly was tested with owly $TESTED_OWLY; found owly $v. If browse/send parsing looks off, that's why." >&2
   return 0
 }
 
@@ -61,7 +69,7 @@ done
 
 msg() {   # user feedback: notification in GUI mode, stderr otherwise
   if [[ $GUI -eq 1 ]] && command -v notify-send >/dev/null; then
-    notify-send -a howly -i howly "howly" "$1"
+    notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" "howly" "$1"
   else
     echo "$1" >&2
   fi
@@ -128,7 +136,7 @@ human() { numfmt --to=iec --suffix=B --format='%.1f' "$1" 2>/dev/null || printf 
 
 # ---------------------------------------------------------------------------
 # Interactive picker: devices appear the moment they answer; ↑/↓ (or j/k) to
-# move, Enter to send, 1–9 to pick directly, q/Esc to cancel. Recently used
+# move, Enter to send, 1 to 9 to pick directly, q/Esc to cancel. Recently used
 # devices are listed even before they answer, marked "not seen yet": an iPhone
 # set to "Contacts Only" never answers us (owly docs/SPEC.md BLE-3, ID-6).
 # ---------------------------------------------------------------------------
@@ -225,12 +233,12 @@ pick_plain() {
     read -rp "number (q = cancel): " sel || exit 1
     [[ "$sel" == q || "$sel" == Q ]] && exit 0
     [[ "$sel" =~ ^[0-9]+$ ]] && (( 10#$sel >= 1 && 10#$sel <= max )) && { TARGET="${cand[10#$sel-1]}"; return; }
-    echo "invalid choice: \"$sel\" — enter a number from 1 to $max, or q to cancel." >&2
+    echo "invalid choice: \"$sel\". Enter a number from 1 to $max, or q to cancel." >&2
   done
 }
 
 # ---------------------------------------------------------------------------
-# Send and show what happens. owly send (0.5.0, owly-cli/src/airdrop.rs) prints:
+# Send and show what happens. owly send (0.5.0, owly's CLI source) prints:
 #   looking for "Name" for 30 s...   sending to "Name" at …   accepted
 #   \r<sent> / <total> bytes          (progress, carriage-return updated)
 #   delivered | declined | failed: <reason>      exit 0 | 1 | 2
@@ -385,8 +393,8 @@ if [[ $GUI -eq 1 ]]; then
   fi
   [[ -n "$TARGET" ]] || pick_zenity
   send_zenity "${payload[@]}"; rc=$?
-  if [[ $rc -eq 0 ]]; then remember "$TARGET"; notify-send -a howly -i howly "Sent to $TARGET"
-  else notify-send -a howly -i howly "Sending to $TARGET failed"; fi
+  if [[ $rc -eq 0 ]]; then remember "$TARGET"; notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" "Sent to $TARGET"
+  else notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" "Sending to $TARGET failed"; fi
   exit $rc
 fi
 

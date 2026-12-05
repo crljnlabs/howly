@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# howly — top-level helper for the howly sharing tools.
+# howly: top-level helper for the howly sharing tools.
 set -uo pipefail
 SERVICE=howly.service
 KNOWN="${XDG_CACHE_HOME:-$HOME/.cache}/howly/known"
@@ -18,7 +18,6 @@ case "$cmd" in
       cur=""
       for f in /etc/howly/howly.conf "$conf"; do
         [[ -r "$f" ]] || continue
-        l="$(grep -E '^AIRDROP_NAME=' "$f" | tail -n1)"; [[ -n "$l" ]] && cur="${l#*=}"
         l="$(grep -E '^HOWLY_NAME=' "$f" | tail -n1)";   [[ -n "$l" ]] && cur="${l#*=}"
       done
       cur="${cur#\"}"; cur="${cur%\"}"
@@ -30,7 +29,7 @@ case "$cmd" in
       echo "the name can't contain quotes, backslashes or line breaks" >&2; exit 2
     fi
     mkdir -p "$(dirname "$conf")"; touch "$conf"
-    { grep -vE '^(AIRDROP_NAME|HOWLY_NAME)=' "$conf"; printf 'HOWLY_NAME="%s"\n' "$new"; } > "$conf.tmp" \
+    { grep -vE '^HOWLY_NAME=' "$conf"; printf 'HOWLY_NAME="%s"\n' "$new"; } > "$conf.tmp" \
       && mv "$conf.tmp" "$conf"
     systemctl --user restart "$SERVICE" && echo "Nearby devices now see this computer as \"$new\"." ;;
   trusted)         [[ -s "$KNOWN" ]] && cat "$KNOWN" || echo "(no trusted devices yet)" ;;
@@ -38,14 +37,14 @@ case "$cmd" in
     [[ -n "${1:-}" ]] || { echo "usage: howly trust \"Device Name\"" >&2; exit 2; }
     mkdir -p "$(dirname "$KNOWN")"
     grep -qxF "$1" "$KNOWN" 2>/dev/null || printf '%s\n' "$1" >> "$KNOWN"
-    echo "trusted: $1  (name-based — convenience, not spoof-proof)" ;;
+    echo "trusted: $1  (name-based: a convenience, not spoof-proof)" ;;
   untrust)
     [[ -n "${1:-}" ]] || { echo "usage: howly untrust \"Device Name\"" >&2; exit 2; }
     [[ -f "$KNOWN" ]] && { grep -vxF "$1" "$KNOWN" > "$KNOWN.tmp" || true; mv "$KNOWN.tmp" "$KNOWN"; }
     echo "untrusted: $1" ;;
   ""|-h|--help)
     cat <<'EOF'
-howly — share files with nearby Apple devices from Linux (built on owly)
+howly: share files with nearby Apple devices from Linux (built on owly)
 
   howly send FILE...   send files (alias for howly-drop; also: --clipboard, -r, --to)
   howly list           list nearby / recently used devices

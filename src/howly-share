@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""howly-share — the graphical share window (PySide6 + QML).
+"""howly-share: the graphical share window (PySide6 + QML).
 
 Started by `howly-drop --gui` (Dolphin/Nautilus right-click). Nearby devices
 appear while the search runs; clicking one sends right away, with a progress
@@ -13,7 +13,7 @@ ring around it. Clicking outside closes the window, except during a transfer.
     howly-share --convert KEY --out DIR FILE...   convert, print the new paths
 
 It drives the owly CLI and parses what owly 0.5.0 prints
-(owly-cli/src/airdrop.rs):
+(owly's CLI source):
     browse:  <service-id> "<Name>" (<addr>)            one line per receiver
     send:    looking for … / sending to … / accepted / \\r<sent> / <total> bytes
              then delivered | declined | failed: <reason>   (exit 0 | 1 | 2)
@@ -50,16 +50,15 @@ def my_name():
             lines = f.read_text().splitlines()
         except OSError:
             continue
-        for key in ("AIRDROP_NAME", "HOWLY_NAME"):
-            for line in lines:
-                if line.startswith(key + "="):
-                    name = line.split("=", 1)[1].strip().strip('"')
+        for line in lines:
+            if line.startswith("HOWLY_NAME="):
+                name = line.split("=", 1)[1].strip().strip('"')
     return name
 
 
 NAME_ARGS = ["--name", my_name()] if my_name() else []
 
-ASK_GIVE_UP = 20          # s, owly-airdrop proto/sender.rs ASK_TIMEOUT (0.5.0)
+ASK_GIVE_UP = 20          # s, owly's sender ASK_TIMEOUT (0.5.0)
 
 BROWSE_LINE = re.compile(r'^\S+\s+"((?:[^"\\]|\\.)*)"')
 PROGRESS = re.compile(r'^(\d+) / (\d+) bytes$')
@@ -93,9 +92,11 @@ def human(n):
 
 
 # --- format conversion (the menu behind "PNG image · 1.2 MB") -------------------
-# Pictures are converted by Qt itself: HEIC/AVIF need kimageformats (+ libheif /
-# libavif), WebP needs qt6-imageformats. Text: .txt <-> .md is the same text
-# under another name; HTML and Word need pandoc. Only what works here is offered.
+# Only what this system can really do is offered:
+#   pictures  Qt itself (HEIC/AVIF: kimageformats + libheif/libavif, WebP: qt6-imageformats)
+#   text      .txt <-> .md and PDF with Qt; web page with pandoc or Qt; Word with pandoc
+#   web       a link or an .html file to PDF with Qt WebEngine
+#   video     MP4 (H.264), a smaller 720p MP4 or the audio only, with ffmpeg
 IMAGE_TARGETS = [      # key, label, extension, Qt writer format, quality
     ("jpg",  "JPEG image", "jpg",  b"jpeg", 90),
     ("png",  "PNG image",  "png",  b"png",  -1),
@@ -106,19 +107,52 @@ IMAGE_TARGETS = [      # key, label, extension, Qt writer format, quality
 TEXT_TARGETS = [       # key, label, extension, needs
     ("md",   "Markdown",      "md",   None),
     ("txt",  "Plain text",    "txt",  None),
-    ("html", "Web page",      "html", "pandoc"),
+    ("pdf",  "PDF",           "pdf",  None),
+    ("html", "Web page",      "html", None),
     ("docx", "Word document", "docx", "pandoc"),
 ]
+WEB_TARGETS = [("pdf", "PDF", "pdf", "webengine")]
+VIDEO_TARGETS = [
+    ("mp4",  "MP4 video",           "mp4", "ffmpeg"),
+    ("mp4s", "MP4, smaller (720p)", "mp4", "ffmpeg"),
+    ("m4a",  "Audio only",          "m4a", "ffmpeg"),
+]
 TEXT_SUFFIXES = {".txt": "txt", ".text": "txt", ".md": "md", ".markdown": "md"}
+WEB_SUFFIXES = {".html", ".htm"}
 IMAGE_SUFFIXES = {".jpg": "jpg", ".jpeg": "jpg", ".jfif": "jpg", ".png": "png",
                   ".heic": "heic", ".heif": "heic", ".webp": "webp", ".avif": "avif"}
-_writers = {}
+_have = {}
+
+
+def have(need):
+    """Is the tool behind a target there? (cached)"""
+    if need is None:
+        return True
+    if need not in _have:
+        if need == "pandoc":
+            ok = bool(shutil.which("pandoc"))
+        elif need == "webengine":
+            try:
+                import PySide6.QtWebEngineCore  # noqa: F401
+                ok = True
+            except ImportError:
+                ok = False
+        elif need == "ffmpeg":
+            ok = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+            if ok:
+                enc = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
+                                     capture_output=True, text=True).stdout
+                ok = "libx264" in enc and " aac " in enc
+        else:
+            ok = False
+        _have[need] = ok
+    return _have[need]
 
 
 def writer_works(fmt):
     """Can Qt really encode this format here? (listed is not enough: HEIC also
     needs an encoder in libheif)"""
-    if fmt not in _writers:
+    if fmt not in _have:
         ok = fmt in [bytes(f) for f in QImageWriter.supportedImageFormats()]
         if ok:
             img = QImage(16, 16, QImage.Format.Format_RGB32)
@@ -126,46 +160,68 @@ def writer_works(fmt):
             buf = QBuffer()                          # owns its own byte array
             buf.open(QIODevice.OpenModeFlag.WriteOnly)
             ok = QImageWriter(buf, fmt).write(img) and buf.size() > 0
-        _writers[fmt] = ok
-    return _writers[fmt]
+        _have[fmt] = ok
+    return _have[fmt]
 
 
-def family(files):
-    if files and all(Path(f).suffix.lower() in TEXT_SUFFIXES for f in files):
+def is_url(item):
+    return "://" in item and not os.path.exists(item)
+
+
+def family(items):
+    if not items:
+        return None
+    if len(items) == 1 and is_url(items[0]):
+        return "web"
+    suffixes = [Path(f).suffix.lower() for f in items]
+    if all(s in TEXT_SUFFIXES for s in suffixes):
         return "text"
+    if all(s in WEB_SUFFIXES for s in suffixes):
+        return "web"
     db = QMimeDatabase()
-    if files and all(db.mimeTypeForFile(f).name().startswith("image/")
-                     and QImageReader(f).canRead() for f in files):
+    mimes = [db.mimeTypeForFile(f).name() for f in items]
+    if all(m.startswith("image/") for m in mimes) and all(QImageReader(f).canRead() for f in items):
         return "image"
+    if all(m.startswith("video/") for m in mimes):
+        return "video"
     return None
 
 
-def format_options(files):
-    """[(key, label, hint)] for the menu, the original first; [] = no menu.
-    Plus a note shown under the menu."""
-    fam = family(files)
+def format_options(items):
+    """[{key, label, hint}] for the menu, the original first ([] = no menu),
+    and a note shown under the menu."""
+    fam = family(items)
     if fam is None:
         return [], ""
-    single = len(files) == 1
-    own = (IMAGE_SUFFIXES if fam == "image" else TEXT_SUFFIXES).get(Path(files[0]).suffix.lower()) \
-        if single else None
-    original = QMimeDatabase().mimeTypeForFile(files[0]).comment() if single else "Original formats"
+    single = len(items) == 1
+    suffix = Path(items[0]).suffix.lower() if single else ""
+    if fam == "web" and is_url(items[0]):
+        original = "Link"
+    elif single:
+        original = QMimeDatabase().mimeTypeForFile(items[0]).comment()
+    else:
+        original = "Original formats"
     opts = [{"key": "original", "label": original, "hint": "original"}]
+    note = ""
     if fam == "image":
+        own = IMAGE_SUFFIXES.get(suffix)
         for key, label, ext, fmt, _q in IMAGE_TARGETS:
             if key != own and writer_works(fmt):
                 opts.append({"key": key, "label": label, "hint": "." + ext})
         note = "Converted pictures leave out location and camera details."
     else:
-        for key, label, ext, needs in TEXT_TARGETS:
-            if key != own and (needs is None or shutil.which(needs)):
+        targets = {"text": TEXT_TARGETS, "web": WEB_TARGETS, "video": VIDEO_TARGETS}[fam]
+        own = {"text": TEXT_SUFFIXES.get(suffix), "video": "mp4" if suffix == ".mp4" else None}.get(fam)
+        for key, label, ext, need in targets:
+            if key != own and have(need):
                 opts.append({"key": key, "label": label, "hint": "." + ext})
-        note = ""
+        if fam == "video":
+            note = "Videos take a while to convert."
     return (opts if len(opts) > 1 else []), note
 
 
 def target_label(key):
-    for t in IMAGE_TARGETS + TEXT_TARGETS:
+    for t in IMAGE_TARGETS + TEXT_TARGETS + WEB_TARGETS + VIDEO_TARGETS:
         if t[0] == key:
             return t[1]
     return key
@@ -180,48 +236,170 @@ def unique_path(folder, name):
     return p
 
 
-def convert(files, key, outdir):
-    """Convert every file to `key` inside outdir; returns the new paths.
-    Files already in that format are passed through unchanged."""
+def safe_name(text, fallback="page"):
+    text = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", text or "").strip(" .")
+    return (text[:80].strip() or fallback)
+
+
+def _image(f, key, outdir):
+    _k, _l, ext, fmt, quality = next(t for t in IMAGE_TARGETS if t[0] == key)
+    r = QImageReader(f)
+    r.setAutoTransform(True)                  # keep the photo upright
+    if r.format() in (b"svg", b"svgz"):       # vectors: render big enough
+        size = r.size()
+        if size.isValid() and max(size.width(), size.height()) < 2048:
+            r.setScaledSize(size.scaled(2048, 2048, Qt.AspectRatioMode.KeepAspectRatio))
+    img = r.read()
+    if img.isNull():
+        raise RuntimeError(f"can't read {Path(f).name}: {r.errorString()}")
+    if fmt == b"jpeg" and img.hasAlphaChannel():   # JPEG has no transparency
+        flat = QImage(img.size(), QImage.Format.Format_RGB32)
+        flat.fill(QColor("white"))
+        QPainter(flat).drawImage(0, 0, img)
+        img = flat
+    dest = unique_path(outdir, Path(f).stem + "." + ext)
+    w = QImageWriter(str(dest), fmt)
+    w.setQuality(quality)
+    if not w.write(img):
+        raise RuntimeError(f"can't write {dest.name}: {w.errorString()}")
+    return dest
+
+
+def _text_document(f):
+    from PySide6.QtGui import QTextDocument
+    doc = QTextDocument()
+    font = doc.defaultFont()
+    font.setPointSizeF(11)
+    doc.setDefaultFont(font)
+    text = Path(f).read_text(encoding="utf-8", errors="replace")
+    if TEXT_SUFFIXES.get(Path(f).suffix.lower()) == "md":
+        doc.setMarkdown(text)
+    else:
+        doc.setPlainText(text)
+    return doc
+
+
+def _text(f, key, outdir):
+    ext = next(t[2] for t in TEXT_TARGETS if t[0] == key)
+    dest = unique_path(outdir, Path(f).stem + "." + ext)
+    if key in ("md", "txt"):
+        shutil.copyfile(f, dest)
+    elif key == "pdf":
+        from PySide6.QtGui import QPdfWriter, QPageSize, QPageLayout
+        from PySide6.QtCore import QMarginsF
+        w = QPdfWriter(str(dest))
+        w.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+        w.setPageMargins(QMarginsF(20, 20, 20, 20), QPageLayout.Unit.Millimeter)
+        w.setTitle(Path(f).stem)
+        _text_document(f).print_(w)
+    elif key == "html" and not shutil.which("pandoc"):
+        dest.write_text(_text_document(f).toHtml(), encoding="utf-8")
+    else:
+        res = subprocess.run(["pandoc", "--standalone", "--metadata", f"title={Path(f).stem}",
+                              "-f", "markdown", "-o", str(dest), f],
+                             capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or "pandoc failed")
+    return dest
+
+
+def _web_pdf(item, outdir):
+    """Print a link or an .html file to PDF with Qt WebEngine."""
+    from PySide6.QtCore import QEventLoop, QMarginsF
+    from PySide6.QtGui import QPageLayout, QPageSize
+    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
+    url = QUrl.fromUserInput(item) if is_url(item) else QUrl.fromLocalFile(os.path.abspath(item))
+    profile = QWebEngineProfile()                 # off the record: no cookies kept
+    page = QWebEnginePage(profile)
+    tmp = Path(outdir) / ".printing.pdf"
+    loop = QEventLoop()
+    state = {"ok": False}
+    layout = QPageLayout(QPageSize(QPageSize.PageSizeId.A4), QPageLayout.Orientation.Portrait,
+                         QMarginsF(12, 12, 12, 12), QPageLayout.Unit.Millimeter)
+
+    def loaded(ok):
+        if not ok:
+            loop.exit(1)
+            return
+        QTimer.singleShot(600, lambda: page.printToPdf(str(tmp), layout))   # late layout
+
+    def printed(_path, ok):
+        state["ok"] = ok
+        loop.exit(0)
+    page.loadFinished.connect(loaded)
+    page.pdfPrintingFinished.connect(printed)
+    QTimer.singleShot(60000, lambda: loop.exit(2))
+    page.load(url)
+    rc = loop.exec()
+    if rc == 1:
+        raise RuntimeError("the page didn't load")
+    if rc == 2 or not state["ok"]:
+        raise RuntimeError("printing the page timed out" if rc == 2 else "printing the page failed")
+    name = safe_name(page.title(), url.host() or Path(item).stem)
+    dest = unique_path(outdir, name + ".pdf")
+    tmp.rename(dest)
+    page.deleteLater()
+    return dest
+
+
+def _video(f, key, outdir, progress):
+    import ctypes
+    import signal
+    ext = next(t[2] for t in VIDEO_TARGETS if t[0] == key)
+    dest = unique_path(outdir, Path(f).stem + "." + ext)
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                            "-of", "default=nw=1:nk=1", f], capture_output=True, text=True)
+    try:
+        duration = float(probe.stdout.strip())
+    except ValueError:
+        duration = 0.0
+    if key == "m4a":
+        codec = ["-vn", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        codec = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                 "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
+        codec += ["-crf", "26", "-vf", "scale=-2:'min(720,ih)'"] if key == "mp4s" else ["-crf", "21"]
+
+    def die_with_parent():                       # ffmpeg stops when howly does
+        ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGKILL)   # PR_SET_PDEATHSIG
+
+    p = subprocess.Popen(["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+                          "-i", f, *codec, "-progress", "pipe:1", "-nostats", str(dest)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         preexec_fn=die_with_parent)
+    for line in p.stdout:
+        if line.startswith("out_time_us=") and duration > 0:
+            try:
+                progress(min(1.0, int(line.split("=", 1)[1]) / 1e6 / duration))
+            except ValueError:
+                pass
+    if p.wait() != 0:
+        raise RuntimeError((p.stderr.read().strip().splitlines() or ["ffmpeg failed"])[-1])
+    return dest
+
+
+def convert(items, key, outdir, progress=lambda x: None):
+    """Convert every item (files, or one link) to `key` inside outdir and
+    return the new paths. Files already in that format pass through."""
     out = []
-    for f in files:
+    fam = family(items)
+    for i, f in enumerate(items):
+        step = (lambda x, i=i: progress((i + x) / len(items)))
         suffix = Path(f).suffix.lower()
-        if IMAGE_SUFFIXES.get(suffix, TEXT_SUFFIXES.get(suffix)) == key:
+        if fam in ("image", "text") and IMAGE_SUFFIXES.get(suffix, TEXT_SUFFIXES.get(suffix)) == key:
             out.append(f)
             continue
-        image = next((t for t in IMAGE_TARGETS if t[0] == key), None)
-        if image:
-            _k, _l, ext, fmt, quality = image
-            r = QImageReader(f)
-            r.setAutoTransform(True)                  # keep the photo upright
-            if r.format() in (b"svg", b"svgz"):       # vectors: render big enough
-                size = r.size()
-                if size.isValid() and max(size.width(), size.height()) < 2048:
-                    r.setScaledSize(size.scaled(2048, 2048, Qt.AspectRatioMode.KeepAspectRatio))
-            img = r.read()
-            if img.isNull():
-                raise RuntimeError(f"can't read {Path(f).name}: {r.errorString()}")
-            if fmt == b"jpeg" and img.hasAlphaChannel():   # JPEG has no transparency
-                flat = QImage(img.size(), QImage.Format.Format_RGB32)
-                flat.fill(QColor("white"))
-                QPainter(flat).drawImage(0, 0, img)
-                img = flat
-            dest = unique_path(outdir, Path(f).stem + "." + ext)
-            w = QImageWriter(str(dest), fmt)
-            w.setQuality(quality)
-            if not w.write(img):
-                raise RuntimeError(f"can't write {dest.name}: {w.errorString()}")
+        if fam == "image":
+            dest = _image(f, key, outdir)
+        elif fam == "text":
+            dest = _text(f, key, outdir)
+        elif fam == "web":
+            dest = _web_pdf(f, outdir)
+        elif fam == "video":
+            dest = _video(f, key, outdir, step)
         else:
-            ext = next(t[2] for t in TEXT_TARGETS if t[0] == key)
-            dest = unique_path(outdir, Path(f).stem + "." + ext)
-            if key in ("md", "txt"):
-                shutil.copyfile(f, dest)
-            else:
-                res = subprocess.run(["pandoc", "--standalone", "--metadata", f"title={Path(f).stem}",
-                                      "-f", "markdown", "-o", str(dest), f],
-                                     capture_output=True, text=True)
-                if res.returncode != 0:
-                    raise RuntimeError(res.stderr.strip() or "pandoc failed")
+            raise RuntimeError("this can't be converted")
+        step(1.0)
         out.append(str(dest))
     return out
 
@@ -316,14 +494,16 @@ class Backend(QObject):
     searchingChanged = Signal(bool)
     sendUpdate = Signal(str, str, float, str)     # name, state, progress 0..1, detail
     payloadChanged = Signal(str, str, str, bool)  # title, subtitle, format key, converting
+    convertProgress = Signal(float)               # 0..1, or -1 while unknown
     formatError = Signal(str)
 
     def __init__(self, payload, target, files=(), title="", subtitle=""):
         super().__init__()
         self.payload = payload        # args for owly send after --to NAME
         self.target = target
-        self.files = list(files)      # the originals
-        self.converted = {"original": (list(files), title, subtitle)}
+        self.items = list(files) or [u for u in payload[1:2] if payload[:1] == ["--url"]]
+        self.original = list(payload)  # what owly gets for "original"
+        self.converted = {"original": ([], title, subtitle)}
         self.fmt = "original"
         self.converter = None
         self.conv_dir = None
@@ -397,26 +577,41 @@ class Backend(QObject):
             self.conv_dir = tempfile.mkdtemp(prefix="howly-share-", dir=base)
         out = tempfile.mkdtemp(prefix=key + "-", dir=self.conv_dir)
         self.payloadChanged.emit(*self.converted["original"][1:], key, True)
+        self.convertProgress.emit(-1)
+        self.conv_err = ""
         p = QProcess(self)
         env = QProcessEnvironment.systemEnvironment()
         env.insert("QT_QPA_PLATFORM", "offscreen")
         p.setProcessEnvironment(env)
+        p.readyReadStandardError.connect(lambda p=p: self._convert_output(p))
         p.finished.connect(lambda code, _s, key=key, p=p: self._converted(key, p, code))
         self.converter = p
-        p.start(sys.executable, [os.path.realpath(__file__), "--convert", key, "--out", out, *self.files])
+        what = ["--url", self.items[0]] if self.original[:1] == ["--url"] else self.items
+        p.start(sys.executable, [os.path.realpath(__file__), "--convert", key, "--out", out, *what])
+
+    def _convert_output(self, p):
+        for line in bytes(p.readAllStandardError()).decode("utf-8", "replace").splitlines():
+            if line.startswith("progress "):
+                try:
+                    self.convertProgress.emit(float(line.split()[1]))
+                except ValueError:
+                    pass
+            elif line.strip():
+                self.conv_err = line.strip()
 
     def _converted(self, key, p, code):
         self.converter = None
+        self._convert_output(p)
         out = bytes(p.readAllStandardOutput()).decode("utf-8", "replace").splitlines()
-        err = bytes(p.readAllStandardError()).decode("utf-8", "replace").strip()
-        if code == 0 and len(out) == len(self.files):
+        err = self.conv_err.removeprefix("howly-share: ")
+        if code == 0 and len(out) == len(self.items):
             self.converted[key] = (out, *describe(out, key))
             self._use(key)
         else:
             self.fmt = "original"
             self._use("original")
             self.formatError.emit(f"Couldn't convert to {target_label(key)}"
-                                  + (f": {err.splitlines()[-1]}" if err else "."))
+                                  + (f": {err}" if err else "."))
             self.pending = None
             if self.sending_to:
                 self._set("", 0.0, "")
@@ -427,8 +622,7 @@ class Backend(QObject):
 
     def _use(self, key):
         paths, title, subtitle = self.converted[key]
-        if not self.payload or self.payload[0] != "--url":
-            self.payload = list(paths)
+        self.payload = list(self.original) if key == "original" else list(paths)
         self.payloadChanged.emit(title, subtitle, key, False)
 
     # --- send -----------------------------------------------------------------
@@ -551,15 +745,22 @@ def main():
     files = [os.path.abspath(f) for f in a.files]
     payload = ["--url", a.url] if a.url else files
 
+    items = [a.url] if a.url else files
     if a.convert or a.formats:            # no window: used by the share window and howly-drop
         os.environ["QT_QPA_PLATFORM"] = "offscreen"
-        _app = QGuiApplication(sys.argv[:1])
+        if family(items) == "web" and a.convert:      # Qt WebEngine wants a QApplication
+            from PySide6.QtWidgets import QApplication
+            QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+            _app = QApplication(sys.argv[:1])
+        else:
+            _app = QGuiApplication(sys.argv[:1])
         if a.formats:
-            for o in format_options(files)[0][1:]:
+            for o in format_options(items)[0][1:]:
                 print(f"{o['key']}\t{o['label']}")
             return 0
         try:
-            for path in convert(files, a.convert, a.out or tempfile.mkdtemp(prefix="howly-")):
+            report = lambda x: print(f"progress {x:.3f}", file=sys.stderr, flush=True)
+            for path in convert(items, a.convert, a.out or tempfile.mkdtemp(prefix="howly-"), report):
                 print(path)
         except Exception as e:            # one clear line for the window
             print(f"howly-share: {e}", file=sys.stderr)
@@ -577,7 +778,7 @@ def main():
         dark = theme == "dark"
 
     title, subtitle, thumb, icon = payload_info(files, a.url)
-    formats, formats_note = ([], "") if a.url else format_options(files)
+    formats, formats_note = format_options(items)
     backend = Backend(payload, a.to, files, title, subtitle)
 
     engine = QQmlApplicationEngine()

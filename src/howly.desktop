@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=howly
+GenericName=Send to nearby devices
+Comment=Send files to nearby iPhones, iPads and Macs
+Icon=howly
+Exec=howly-drop --gui %F
+Terminal=false
+NoDisplay=true
+Categories=Network;FileTransfer;

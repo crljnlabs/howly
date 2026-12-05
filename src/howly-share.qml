@@ -1,4 +1,4 @@
-// howly-share.qml — the share window. Data comes from howly-share (Python):
+// howly-share.qml: the share window. Data comes from howly-share (Python):
 // context properties payload*, isDark, and the `backend` object's signals.
 import QtQuick
 import QtQuick.Window
@@ -39,6 +39,7 @@ Window {
     property string shownSubtitle: payloadSubtitle
     property string fmtCurrent: "original"
     property bool converting: false
+    property real convertPct: -1                  // 0..1 while converting, -1 = unknown
     property bool fmtOpen: false
 
     function openFormats() {
@@ -79,6 +80,10 @@ Window {
             win.converting = converting
         }
         function onFormatError(message) { win.notice = message }
+        function onConvertProgress(x) {
+            win.convertPct = x
+            if (x >= 0) convFill.x = 0          // the sliding piece becomes a real bar
+        }
         function onDeviceFound(name, kind, seen) {
             const i = indexOf(name)
             if (i < 0) {
@@ -104,12 +109,12 @@ Window {
             else lookingHint.stop()
             if (state === "done") { win.notice = ""; win.closeSoon(1400) }
             if (state === "declined" || state === "unanswered") win.notice = ""   // the tile says it
-            if (state === "failed") win.notice = name + " didn't answer. On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
+            if (state === "failed") win.notice = name + " didn't answer. On the iPhone, set receiving to Everyone for 10 Minutes in Control Center."
         }
     }
     Timer {   // still "looking" after a while: most likely Contacts Only on the iPhone
         id: lookingHint; interval: 6000
-        onTriggered: win.notice = "Not answering yet. On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
+        onTriggered: win.notice = "Not answering yet. On the iPhone, set receiving to Everyone for 10 Minutes in Control Center."
     }
 
     Shortcut { sequence: "Escape"; onActivated: win.fmtOpen ? (win.fmtOpen = false) : win.closeNow() }
@@ -333,10 +338,34 @@ Window {
                             Text {
                                 id: subText
                                 width: Math.min(implicitWidth, fmtChip.width - 22)
-                                text: win.converting ? "Converting …" : win.shownSubtitle
+                                text: !win.converting ? win.shownSubtitle
+                                    : win.convertPct > 0 && win.convertPct < 1
+                                      ? "Converting … " + Math.round(win.convertPct * 100) + " %"
+                                      : "Converting …"
                                 color: win.cMuted
                                 font.pixelSize: 13
                                 elide: Text.ElideRight
+                            }
+                            Rectangle {   // thin progress bar while converting
+                                id: convBar
+                                y: subText.height + 4
+                                width: Math.max(subText.width, 120); height: 3; radius: 1.5
+                                visible: win.converting
+                                color: Qt.rgba(win.cAccent.r, win.cAccent.g, win.cAccent.b, 0.2)
+                                Rectangle {
+                                    id: convFill
+                                    height: parent.height; radius: parent.radius
+                                    color: win.cAccent
+                                    width: win.convertPct >= 0 ? parent.width * win.convertPct : parent.width * 0.3
+                                    Behavior on width { NumberAnimation { duration: 250 } }
+                                    // unknown progress: a short piece slides back and forth
+                                    SequentialAnimation on x {
+                                        running: win.converting && win.convertPct < 0
+                                        loops: Animation.Infinite
+                                        NumberAnimation { from: 0; to: convBar.width * 0.7; duration: 700; easing.type: Easing.InOutQuad }
+                                        NumberAnimation { from: convBar.width * 0.7; to: 0; duration: 700; easing.type: Easing.InOutQuad }
+                                    }
+                                }
                             }
                             Shape {   // chevron, only while lit
                                 x: subText.width + 4
@@ -586,7 +615,7 @@ Window {
                     onClicked: {
                         win.notice = ""
                         if (!tile.seen)
-                            win.notice = tile.name + " hasn't answered yet — trying anyway."
+                            win.notice = tile.name + " hasn't answered yet, trying anyway."
                         backend.send(tile.name)
                     }
                 }
@@ -615,7 +644,7 @@ Window {
                             width: content.width - 40
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.WordWrap
-                            text: "Unlock the iPhone and set Control Center → AirDrop → Everyone for 10 Minutes."
+                            text: "Unlock the iPhone and set receiving to Everyone for 10 Minutes in Control Center."
                             color: win.cMuted
                             font.pixelSize: 12
                         }

@@ -1,4 +1,4 @@
-# howly-nautilus.py — Nautilus right-click entry "Send to nearby device (howly)".
+# howly-nautilus.py: Nautilus right-click entry "Send to nearby device (howly)".
 #
 # EXPERIMENTAL / untested by the author (developed and tested on KDE only).
 # Needs python-nautilus (the "nautilus-python" bindings). Installed by the

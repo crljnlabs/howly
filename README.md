@@ -35,8 +35,9 @@ yay -S howly howly-kde
 <br>
 
 howly brings the "share with a nearby device" experience to the Linux desktop. It
-works with the AirDrop feature of Apple devices set to **Everyone for 10 Minutes**,
-with no app on the iPhone and no cloud in between: files go straight over Wi-Fi.
+works with iPhones, iPads and Macs whose sharing is set to **Everyone for 10
+Minutes**, with no app on the iPhone and no cloud in between: files go straight
+over Wi-Fi.
 
 It's built on [**owly**](https://github.com/t4t5/owly), which does the radio and
 protocol work. howly adds what makes it feel at home on a desktop: a share window,
@@ -53,9 +54,9 @@ a friendly CLI.
   `~/Downloads` and shows **one notification per transfer**: progress while
   receiving, then a photo preview with **Open** and **Show folder**.
 - **Send it in another format.** Click "PNG image" in the share window and pick
-  JPEG, HEIC, WebP or AVIF instead; text goes as Markdown, a web page or a Word
-  document. howly only offers what your system can convert
-  ([details](#send-in-another-format)).
+  another one: pictures as JPEG, HEIC, WebP or AVIF, notes and web pages as PDF,
+  videos as MP4 or just their sound. howly only offers what your system can
+  convert ([details](#send-in-another-format)).
 - **Links and text, too.** Shared links get **Open** / **Copy**. Text and pictures
   can go straight to the **clipboard**, with a **Save** button in case you want
   the file after all.
@@ -114,8 +115,8 @@ cd howly && ./install.sh        # core + menus for the file managers it finds
 ## Usage
 
 > [!TIP]
-> On the iPhone: Control Center → AirDrop → **Everyone for 10 Minutes**, and keep
-> it unlocked while sending.
+> On the iPhone, set receiving to **Everyone for 10 Minutes** in Control Center,
+> and keep it unlocked while sending.
 
 ### Receive
 
@@ -159,14 +160,18 @@ it is, and the copy is deleted when the window closes.
 
 | From | To | Needs |
 |---|---|---|
-| pictures (PNG, JPEG, SVG, …; HEIC/AVIF need `kimageformats` to open) | JPEG, PNG | nothing extra |
+| pictures (PNG, JPEG, SVG, …) | JPEG, PNG | nothing extra |
 | | WebP | `qt6-imageformats` |
-| | HEIC, AVIF | `kimageformats` with `libheif` / `libavif` |
-| `.txt` / `.md` | Markdown / plain text | nothing extra |
-| | web page (`.html`), Word (`.docx`) | `pandoc-cli` |
+| | HEIC, AVIF (also to open them) | `kimageformats` with `libheif` / `libavif` |
+| notes (`.txt`, `.md`) | Markdown, plain text, PDF, web page | nothing extra |
+| | Word (`.docx`) | `pandoc-cli` |
+| a link, or an `.html` file | PDF of the page | `qt6-webengine` |
+| videos | MP4, a smaller 720p MP4, or the sound only | `ffmpeg` |
 
-Formats your system can't write don't appear in the menu. Converted pictures
-are upright but leave out the photo's metadata, such as location and camera.
+Formats your system can't write don't appear in the menu. While a video is
+converted, the window shows how far it is; you can already click a device, and
+howly sends as soon as the copy is ready. Converted pictures are upright but
+leave out the photo's metadata, such as location and camera.
 
 ### Handy commands
 
@@ -275,10 +280,15 @@ files.
 
 ## Credits
 
-howly stands on [**owly**](https://github.com/t4t5/owly) by t4t5, which does all
-the radio and protocol work.
+- [**owly**](https://github.com/t4t5/owly) by t4t5 does all the radio and
+  protocol work howly builds on.
+- The [Secure Mobile Networking Lab (SEEMOO)](https://www.seemoo.tu-darmstadt.de/)
+  at TU Darmstadt first took Apple's Wi-Fi link and file sharing apart in public
+  research ([OWL](https://github.com/seemoo-lab/owl),
+  [OpenDrop](https://github.com/seemoo-lab/opendrop)). Projects like this one
+  exist because of that work.
 
 ---
 
-<sub>howly is not affiliated with or endorsed by Apple Inc. AirDrop, iPhone, iPad
-and Mac are trademarks of Apple Inc., used here only to describe compatibility.</sub>
+<sub>howly is not affiliated with or endorsed by Apple Inc. iPhone, iPad and Mac
+are trademarks of Apple Inc., used here only to describe compatibility.</sub>

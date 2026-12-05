@@ -22,7 +22,9 @@ package_howly() {
               'kimageformats: send pictures as HEIC/AVIF, open HEIC (with libheif, libavif)'
               'libheif: HEIC support for kimageformats'
               'libavif: AVIF support for kimageformats'
-              'pandoc-cli: send text and Markdown as a web page or Word document'
+              'pandoc-cli: send text and Markdown as a Word document'
+              'qt6-webengine: send a link or a web page as PDF'
+              'ffmpeg: send videos as MP4 or audio only'
               'howly-kde: Dolphin right-click menu'
               'howly-gnome: Nautilus right-click menu')
   backup=('etc/howly/howly.conf')
@@ -39,6 +41,7 @@ package_howly() {
   install -Dm644 src/icons/howly.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/howly.svg"
   install -Dm644 src/icons/howly-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/howly-symbolic.svg"
   install -Dm644 src/howly.service "$pkgdir/usr/lib/systemd/user/howly.service"
+  install -Dm644 src/howly.desktop "$pkgdir/usr/share/applications/howly.desktop"
   install -Dm644 src/howly.conf    "$pkgdir/etc/howly/howly.conf"
   install -Dm644 LICENSE   "$pkgdir/usr/share/licenses/howly/LICENSE"
   install -Dm644 README.md "$pkgdir/usr/share/doc/howly/README.md"

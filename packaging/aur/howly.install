@@ -15,7 +15,7 @@ post_install() {
        received files -> ~/Downloads (one notification per file)
 
   For a right-click menu install howly-kde (Dolphin) or howly-gnome (Nautilus).
-  The receiver auto-accepts every file while a sender's AirDrop is on "Everyone".
+  The receiver accepts every file by default (ACCEPT_MODE in howly.conf).
   Not affiliated with or endorsed by Apple.
 EOF
 }

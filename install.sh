@@ -15,6 +15,7 @@ ICONS="$HOME/.local/share/icons/hicolor"
 UNITS="$HOME/.config/systemd/user"
 KSMENU="$HOME/.local/share/kio/servicemenus"
 GSCRIPTS="$HOME/.local/share/nautilus/scripts"
+APPS="$HOME/.local/share/applications"
 GSCRIPT_NAME="Send to nearby device (howly)"
 SERVICE=howly.service
 
@@ -24,8 +25,9 @@ if [[ "${1:-}" == "uninstall" ]]; then
   systemctl --user disable --now "$SERVICE" 2>/dev/null || true
   rm -f "$BIN/howly" "$BIN/howly-drop" "$BIN/howly-receive" "$BIN/howly-share" \
         "$UNITS/$SERVICE" "$KSMENU/howly-send.desktop" "$GSCRIPTS/$GSCRIPT_NAME" \
-        "$GSCRIPTS/Send via AirDrop (howly)" "$CONFDIR/howly.conf" \
-        "$ICONS/scalable/apps/howly.svg" "$ICONS/symbolic/apps/howly-symbolic.svg"
+        "$CONFDIR/howly.conf" \
+        "$ICONS/scalable/apps/howly.svg" "$ICONS/symbolic/apps/howly-symbolic.svg" \
+        "$APPS/howly.desktop"
   rm -rf "$LIB"
   rmdir "$CONFDIR" 2>/dev/null || true
   systemctl --user daemon-reload || true
@@ -50,11 +52,15 @@ install -Dm644 "$SRC/howly-share.qml" "$LIB/howly-share.qml"
 install -Dm644 "$SRC/howly-owl.svg"    "$LIB/howly-owl.svg"
 ln -sf "$LIB/howly-share" "$BIN/howly-share"
 python3 -c 'import PySide6.QtQuick' 2>/dev/null || \
-  echo "note: PySide6 not found (pacman -S pyside6) — the right-click menu falls back to plain dialogs."
+  echo "note: PySide6 not found (pacman -S pyside6). The right-click menu falls back to plain dialogs."
 # App icon (notifications, share window, menu entry).
 install -Dm644 "$SRC/icons/howly.svg"          "$ICONS/scalable/apps/howly.svg"
 install -Dm644 "$SRC/icons/howly-symbolic.svg" "$ICONS/symbolic/apps/howly-symbolic.svg"
 touch "$ICONS" 2>/dev/null || true
+# Hidden app entry: lets notifications show howly's name and icon.
+mkdir -p "$APPS"
+sed "s|^Exec=howly-drop |Exec=$BIN/howly-drop |" "$SRC/howly.desktop" > "$APPS/howly.desktop"
+command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" 2>/dev/null || true
 # Sample config (don't clobber an existing one).
 [[ -f "$CONFDIR/howly.conf" ]] || install -m 644 "$SRC/howly.conf" "$CONFDIR/howly.conf"
 # Point the user service at the per-user binary path.
