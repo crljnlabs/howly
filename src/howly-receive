@@ -47,6 +47,20 @@ notify() {   # notify TITLE [BODY]; the header already shows howly's name and ic
   command -v notify-send >/dev/null && \
     notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" "$1" "${2:-}" || true
 }
+friendly_error() {   # owly's low-level reason -> a sentence people understand
+  local reason="$1" who="$2"
+  case "${reason,,}" in
+    *close_notify*|*"unexpected eof"*|*"connection reset"*|*"broken pipe"*|*"connection closed"*)
+      echo "$who ended the connection. Keep it unlocked and nearby, then try again." ;;
+    *"timed out"*|*timeout*)
+      echo "$who stopped responding. Keep it unlocked and nearby, then try again." ;;
+    *"no space"*|*"disk full"*)
+      echo "Not enough free space in $DIR." ;;
+    *)
+      # unknown: keep owly's text, but without links
+      echo "$reason" | sed -E 's#:? *https?://[^ ]+##g' ;;
+  esac
+}
 remember() {   # remember a device we exchanged with, so howly-drop offers it
   local name="$1" now; now=$(date +%s)
   { printf '%s\t%s\n' "$now" "$name"
@@ -315,7 +329,7 @@ while kill -0 "$RADIO_PID" 2>/dev/null; do
       "transfer failed:"*)
         [[ -n "$mon" ]] && { kill "$mon" 2>/dev/null; mon=""; }
         notify-send -a howly -h string:desktop-entry:howly -i "$HOWLY_ICON" ${nid:+-r "$nid"} \
-          "Transfer from $sender failed" "${line#transfer failed: }" 2>/dev/null || true
+          "Transfer from $sender failed" "$(friendly_error "${line#transfer failed: }" "$sender")" 2>/dev/null || true
         nid=""
         ;;
       "the request was withdrawn"*)
