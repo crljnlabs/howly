@@ -22,6 +22,21 @@ TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer o
 HINT_EVERYONE="On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
 mkdir -p "$CACHE_DIR"
 
+# The name the iPhone shows ("<name> would like to share"): HOWLY_NAME from the
+# environment, else howly.conf (user over system, HOWLY_NAME over the old
+# AIRDROP_NAME), else owly's default, the host name.
+conf_name() {
+  local f line v=""
+  for f in /etc/howly/howly.conf "${XDG_CONFIG_HOME:-$HOME/.config}/howly/howly.conf"; do
+    [[ -r "$f" ]] || continue
+    line="$(grep -E '^AIRDROP_NAME=' "$f" | tail -n1)"; [[ -n "$line" ]] && v="${line#*=}"
+    line="$(grep -E '^HOWLY_NAME=' "$f" | tail -n1)";   [[ -n "$line" ]] && v="${line#*=}"
+  done
+  v="${v#\"}"; v="${v%\"}"; printf '%s' "$v"
+}
+MY_NAME="${HOWLY_NAME:-$(conf_name)}"
+NAME_ARGS=(); [[ -n "$MY_NAME" ]] && NAME_ARGS=(--name "$MY_NAME")
+
 owly_version_note() {   # warn (don't fail) if owly differs from the tested version
   local v; v="$(owly --version 2>/dev/null | awk '{print $NF}')"
   [[ -n "$v" && "$v" != "$TESTED_OWLY" ]] && \
@@ -94,7 +109,7 @@ browse_names() {   # owly browse prints:  <service-id> "<Name>" (<addr>:port)
 }
 start_browse() {   # $1 = seconds; sets BROWSE_OUT / BROWSE_PID
   BROWSE_OUT="$(mktemp "${TMPDIR:-/tmp}/howly-browse.XXXXXX")"
-  owly browse --seconds "$1" >"$BROWSE_OUT" 2>/dev/null &
+  owly browse "${NAME_ARGS[@]}" --seconds "$1" >"$BROWSE_OUT" 2>/dev/null &
   BROWSE_PID=$!
 }
 stop_browse() {
@@ -278,13 +293,13 @@ render_cli() {   # reads owly send output, draws one status line
 }
 
 send_cli() {   # $@ = owly send payload args; returns owly's exit code
-  owly send --to "$TARGET" "$@" 2>&1 | stdbuf -o0 tr '\r' '\n' | render_cli "$TARGET"
+  owly send "${NAME_ARGS[@]}" --to "$TARGET" "$@" 2>&1 | stdbuf -o0 tr '\r' '\n' | render_cli "$TARGET"
   return "${PIPESTATUS[0]}"
 }
 
 # --- GUI fallback without PySide6: zenity/kdialog -------------------------------
 send_zenity() {
-  owly send --to "$TARGET" "$@" 2>&1 | stdbuf -o0 tr '\r' '\n' | awk -v who="$TARGET" '
+  owly send "${NAME_ARGS[@]}" --to "$TARGET" "$@" 2>&1 | stdbuf -o0 tr '\r' '\n' | awk -v who="$TARGET" '
     /^looking for/ { print "# Looking for " who " …"; fflush() }
     /^sending to/  { print "# Waiting for " who " to accept …"; fflush() }
     / \/ [0-9]+ bytes$/ { split($0, a, " / "); t=a[2]+0; if (t>0) { print int(a[1]*100/t); print "# Sending to " who " …"; fflush() } }' \
@@ -384,7 +399,7 @@ fi
 if [[ -t 2 ]]; then
   send_cli "${payload[@]}"; rc=$?
 else
-  owly send --to "$TARGET" "${payload[@]}"; rc=$?
+  owly send "${NAME_ARGS[@]}" --to "$TARGET" "${payload[@]}"; rc=$?
 fi
 [[ $rc -eq 0 ]] && remember "$TARGET"
 exit $rc

@@ -122,6 +122,7 @@ Dolphin started from Plasma usually doesn't have `~/.local/bin` on its `PATH`.
 ```bash
 howly send FILE...   # = howly-drop (also --clipboard, -r, --to)
 howly list           # nearby / recently used devices
+howly name "My Linux"  # the name iPhones show for this computer (also when sending)
 howly reload         # apply howly.conf changes (restarts the receiver)
 howly status         # receiver status      howly log   # follow the log
 ```

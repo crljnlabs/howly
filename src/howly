@@ -12,6 +12,27 @@ case "$cmd" in
   reload|restart)  systemctl --user restart "$SERVICE" && echo "howly receiver reloaded (howly.conf re-read)." ;;
   status)          systemctl --user status "$SERVICE" --no-pager ;;
   log)             journalctl --user -u "$SERVICE" -f ;;
+  name)   # show or set the name nearby devices see (HOWLY_NAME in the user's howly.conf)
+    conf="${XDG_CONFIG_HOME:-$HOME/.config}/howly/howly.conf"
+    if [[ $# -eq 0 ]]; then
+      cur=""
+      for f in /etc/howly/howly.conf "$conf"; do
+        [[ -r "$f" ]] || continue
+        l="$(grep -E '^AIRDROP_NAME=' "$f" | tail -n1)"; [[ -n "$l" ]] && cur="${l#*=}"
+        l="$(grep -E '^HOWLY_NAME=' "$f" | tail -n1)";   [[ -n "$l" ]] && cur="${l#*=}"
+      done
+      cur="${cur#\"}"; cur="${cur%\"}"
+      echo "Nearby devices see this computer as: ${cur:-$(uname -n)}"
+      exit 0
+    fi
+    new="$*"
+    if [[ "$new" == *'"'* || "$new" == *'\'* || "$new" == *$'\n'* ]]; then
+      echo "the name can't contain quotes, backslashes or line breaks" >&2; exit 2
+    fi
+    mkdir -p "$(dirname "$conf")"; touch "$conf"
+    { grep -vE '^(AIRDROP_NAME|HOWLY_NAME)=' "$conf"; printf 'HOWLY_NAME="%s"\n' "$new"; } > "$conf.tmp" \
+      && mv "$conf.tmp" "$conf"
+    systemctl --user restart "$SERVICE" && echo "Nearby devices now see this computer as \"$new\"." ;;
   trusted)         [[ -s "$KNOWN" ]] && cat "$KNOWN" || echo "(no trusted devices yet)" ;;
   trust)
     [[ -n "${1:-}" ]] || { echo "usage: howly trust \"Device Name\"" >&2; exit 2; }
@@ -28,6 +49,7 @@ howly — share files with nearby Apple devices from Linux (built on owly)
 
   howly send FILE...   send files (alias for howly-drop; also: --clipboard, -r, --to)
   howly list           list nearby / recently used devices
+  howly name [NAME]    show or change the name nearby devices see
   howly reload         apply howly.conf changes (restarts the receiver service)
   howly status         receiver service status
   howly log            follow the receiver log

@@ -35,6 +35,26 @@ RECENT = CACHE / "recent"
 RECENT_WINDOW = 600          # seconds a device counts as "recent" (same as howly-drop)
 BROWSE_SECONDS = 60
 
+def my_name():
+    """HOWLY_NAME from the environment or howly.conf (user over system), else ''."""
+    if os.environ.get("HOWLY_NAME"):
+        return os.environ["HOWLY_NAME"]
+    name = ""
+    conf_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    for f in (Path("/etc/howly/howly.conf"), conf_home / "howly" / "howly.conf"):
+        try:
+            lines = f.read_text().splitlines()
+        except OSError:
+            continue
+        for key in ("AIRDROP_NAME", "HOWLY_NAME"):
+            for line in lines:
+                if line.startswith(key + "="):
+                    name = line.split("=", 1)[1].strip().strip('"')
+    return name
+
+
+NAME_ARGS = ["--name", my_name()] if my_name() else []
+
 BROWSE_LINE = re.compile(r'^\S+\s+"((?:[^"\\]|\\.)*)"')
 PROGRESS = re.compile(r'^(\d+) / (\d+) bytes$')
 
@@ -180,7 +200,7 @@ class Backend(QObject):
         p.readyReadStandardOutput.connect(self._browse_output)
         p.finished.connect(self._browse_done)
         self.browse = p
-        p.start("owly", ["browse", "--seconds", str(BROWSE_SECONDS)])
+        p.start("owly", ["browse", *NAME_ARGS, "--seconds", str(BROWSE_SECONDS)])
         self.searchingChanged.emit(True)
 
     def _browse_output(self):
@@ -216,7 +236,7 @@ class Backend(QObject):
         p.readyReadStandardOutput.connect(self._send_output)
         p.finished.connect(self._send_done)
         self.sender = p
-        p.start("owly", ["send", "--to", name, *self.payload])
+        p.start("owly", ["send", *NAME_ARGS, "--to", name, *self.payload])
 
     def _set(self, state, progress, detail):
         self.state = state

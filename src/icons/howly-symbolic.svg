@@ -8,6 +8,6 @@
   <g fill="#232629">
     <circle cx="45" cy="64" r="7"/>
     <circle cx="83" cy="64" r="7"/>
-    <path d="M64 86 L76 112 L64 104 L52 112 Z"/>
+    <path d="M64 86 L76 112 L64 104 L52 112 Z" transform="translate(7.5 -6) rotate(75 64 100)"/>
   </g>
 </svg>

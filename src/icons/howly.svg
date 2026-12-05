@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <!-- howly app icon: an owl whose beak is a send arrow -->
+  <!-- howly app icon: an owl whose beak is a send arrow (pointing right, a little up) -->
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#34327E"/>
@@ -17,5 +17,5 @@
   <circle cx="81" cy="61" r="6.5" fill="#17163A"/>
   <circle cx="49.5" cy="58" r="2.2" fill="#FFFFFF"/>
   <circle cx="83.5" cy="58" r="2.2" fill="#FFFFFF"/>
-  <path d="M64 80 L74 101 L64 95 L54 101 Z" fill="#F5B83D"/>
+  <path d="M64 80 L74 101 L64 95 L54 101 Z" fill="#F5B83D" transform="translate(7.5 -4.5) rotate(75 64 92)"/>
 </svg>

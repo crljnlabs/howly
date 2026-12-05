@@ -499,8 +499,8 @@ Window {
         }
         Shape {   // beak: the send arrow, pointing right and a little up
             width: 128; height: 128
-            x: 12; y: -3
-            transform: Rotation { origin.x: 64; origin.y: 92; angle: 70 }
+            x: 7.5; y: -4.5
+            transform: Rotation { origin.x: 64; origin.y: 92; angle: 75 }
             ShapePath {
                 fillColor: "#F5B83D"; strokeWidth: -1
                 startX: 64; startY: 80
