@@ -49,6 +49,10 @@ a friendly CLI.
 - **Always ready to receive.** A background service puts incoming files into
   `~/Downloads` and shows **one notification per transfer**: progress while
   receiving, then a photo preview with **Open** and **Show folder**.
+- **Send it in another format.** Click "PNG image" in the share window and pick
+  JPEG, HEIC, WebP or AVIF instead; text goes as Markdown, a web page or a Word
+  document. howly only offers what your system can convert
+  ([details](#send-in-another-format)).
 - **Links and text, too.** Shared links get **Open** / **Copy**. Text and pictures
   can go straight to the **clipboard**, with a **Save** button in case you want
   the file after all.
@@ -139,6 +143,23 @@ howly-drop --to "Alex's iPhone" a b
 howly-drop --clipboard             # send the clipboard (a URL is sent as a link)
 howly-drop --list                  # who's nearby, and recently used devices
 ```
+
+### Send in another format
+
+In the share window, the line under the file name ("PNG image · 1.2 MB") is a
+button: click it and pick a format. howly converts a copy, the original stays as
+it is, and the copy is deleted when the window closes.
+
+| From | To | Needs |
+|---|---|---|
+| pictures (PNG, JPEG, SVG, …; HEIC/AVIF need `kimageformats` to open) | JPEG, PNG | nothing extra |
+| | WebP | `qt6-imageformats` |
+| | HEIC, AVIF | `kimageformats` with `libheif` / `libavif` |
+| `.txt` / `.md` | Markdown / plain text | nothing extra |
+| | web page (`.html`), Word (`.docx`) | `pandoc-cli` |
+
+Formats your system can't write don't appear in the menu. Converted pictures
+are upright but leave out the photo's metadata, such as location and camera.
 
 ### Handy commands
 

@@ -9,6 +9,8 @@ ring around it. Clicking outside closes the window, except during a transfer.
     howly-share --url URL            send a link
     howly-share --to NAME FILE...    send straight to NAME
     howly-share --cleanup DIR ...    remove DIR (a temporary payload) on exit
+    howly-share --formats FILE...    list what FILEs can be converted to (key<TAB>label)
+    howly-share --convert KEY --out DIR FILE...   convert, print the new paths
 
 It drives the owly CLI and parses what owly 0.5.0 prints
 (owly-cli/src/airdrop.rs):
@@ -20,12 +22,14 @@ import argparse
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QTimer, QUrl, Signal, Slot, QMimeDatabase, QSize
-from PySide6.QtGui import QGuiApplication, QIcon, QImage, QImageReader, QPainter, QPainterPath, QPixmap, QColor
+from PySide6.QtCore import QObject, QProcess, QTimer, QUrl, Signal, Slot, QMimeDatabase, QSize, QBuffer, QIODevice, QProcessEnvironment
+from PySide6.QtGui import QGuiApplication, QIcon, QImage, QImageReader, QImageWriter, QPainter, QPainterPath, QPixmap, QColor
 from PySide6.QtCore import Qt, QRectF
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickImageProvider
@@ -86,6 +90,147 @@ def human(n):
         if n < 1024 or unit == "GB":
             return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
+
+
+# --- format conversion (the menu behind "PNG image · 1.2 MB") -------------------
+# Pictures are converted by Qt itself: HEIC/AVIF need kimageformats (+ libheif /
+# libavif), WebP needs qt6-imageformats. Text: .txt <-> .md is the same text
+# under another name; HTML and Word need pandoc. Only what works here is offered.
+IMAGE_TARGETS = [      # key, label, extension, Qt writer format, quality
+    ("jpg",  "JPEG image", "jpg",  b"jpeg", 90),
+    ("png",  "PNG image",  "png",  b"png",  -1),
+    ("heic", "HEIC image", "heic", b"heic", 85),
+    ("webp", "WebP image", "webp", b"webp", 90),
+    ("avif", "AVIF image", "avif", b"avif", 80),
+]
+TEXT_TARGETS = [       # key, label, extension, needs
+    ("md",   "Markdown",      "md",   None),
+    ("txt",  "Plain text",    "txt",  None),
+    ("html", "Web page",      "html", "pandoc"),
+    ("docx", "Word document", "docx", "pandoc"),
+]
+TEXT_SUFFIXES = {".txt": "txt", ".text": "txt", ".md": "md", ".markdown": "md"}
+IMAGE_SUFFIXES = {".jpg": "jpg", ".jpeg": "jpg", ".jfif": "jpg", ".png": "png",
+                  ".heic": "heic", ".heif": "heic", ".webp": "webp", ".avif": "avif"}
+_writers = {}
+
+
+def writer_works(fmt):
+    """Can Qt really encode this format here? (listed is not enough: HEIC also
+    needs an encoder in libheif)"""
+    if fmt not in _writers:
+        ok = fmt in [bytes(f) for f in QImageWriter.supportedImageFormats()]
+        if ok:
+            img = QImage(16, 16, QImage.Format.Format_RGB32)
+            img.fill(QColor("#5D5BC0"))
+            buf = QBuffer()                          # owns its own byte array
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            ok = QImageWriter(buf, fmt).write(img) and buf.size() > 0
+        _writers[fmt] = ok
+    return _writers[fmt]
+
+
+def family(files):
+    if files and all(Path(f).suffix.lower() in TEXT_SUFFIXES for f in files):
+        return "text"
+    db = QMimeDatabase()
+    if files and all(db.mimeTypeForFile(f).name().startswith("image/")
+                     and QImageReader(f).canRead() for f in files):
+        return "image"
+    return None
+
+
+def format_options(files):
+    """[(key, label, hint)] for the menu, the original first; [] = no menu.
+    Plus a note shown under the menu."""
+    fam = family(files)
+    if fam is None:
+        return [], ""
+    single = len(files) == 1
+    own = (IMAGE_SUFFIXES if fam == "image" else TEXT_SUFFIXES).get(Path(files[0]).suffix.lower()) \
+        if single else None
+    original = QMimeDatabase().mimeTypeForFile(files[0]).comment() if single else "Original formats"
+    opts = [{"key": "original", "label": original, "hint": "original"}]
+    if fam == "image":
+        for key, label, ext, fmt, _q in IMAGE_TARGETS:
+            if key != own and writer_works(fmt):
+                opts.append({"key": key, "label": label, "hint": "." + ext})
+        note = "Converted pictures leave out location and camera details."
+    else:
+        for key, label, ext, needs in TEXT_TARGETS:
+            if key != own and (needs is None or shutil.which(needs)):
+                opts.append({"key": key, "label": label, "hint": "." + ext})
+        note = ""
+    return (opts if len(opts) > 1 else []), note
+
+
+def target_label(key):
+    for t in IMAGE_TARGETS + TEXT_TARGETS:
+        if t[0] == key:
+            return t[1]
+    return key
+
+
+def unique_path(folder, name):
+    p = Path(folder) / name
+    n = 1
+    while p.exists():
+        p = Path(folder) / f"{Path(name).stem} ({n}){Path(name).suffix}"
+        n += 1
+    return p
+
+
+def convert(files, key, outdir):
+    """Convert every file to `key` inside outdir; returns the new paths.
+    Files already in that format are passed through unchanged."""
+    out = []
+    for f in files:
+        suffix = Path(f).suffix.lower()
+        if IMAGE_SUFFIXES.get(suffix, TEXT_SUFFIXES.get(suffix)) == key:
+            out.append(f)
+            continue
+        image = next((t for t in IMAGE_TARGETS if t[0] == key), None)
+        if image:
+            _k, _l, ext, fmt, quality = image
+            r = QImageReader(f)
+            r.setAutoTransform(True)                  # keep the photo upright
+            if r.format() in (b"svg", b"svgz"):       # vectors: render big enough
+                size = r.size()
+                if size.isValid() and max(size.width(), size.height()) < 2048:
+                    r.setScaledSize(size.scaled(2048, 2048, Qt.AspectRatioMode.KeepAspectRatio))
+            img = r.read()
+            if img.isNull():
+                raise RuntimeError(f"can't read {Path(f).name}: {r.errorString()}")
+            if fmt == b"jpeg" and img.hasAlphaChannel():   # JPEG has no transparency
+                flat = QImage(img.size(), QImage.Format.Format_RGB32)
+                flat.fill(QColor("white"))
+                QPainter(flat).drawImage(0, 0, img)
+                img = flat
+            dest = unique_path(outdir, Path(f).stem + "." + ext)
+            w = QImageWriter(str(dest), fmt)
+            w.setQuality(quality)
+            if not w.write(img):
+                raise RuntimeError(f"can't write {dest.name}: {w.errorString()}")
+        else:
+            ext = next(t[2] for t in TEXT_TARGETS if t[0] == key)
+            dest = unique_path(outdir, Path(f).stem + "." + ext)
+            if key in ("md", "txt"):
+                shutil.copyfile(f, dest)
+            else:
+                res = subprocess.run(["pandoc", "--standalone", "--metadata", f"title={Path(f).stem}",
+                                      "-f", "markdown", "-o", str(dest), f],
+                                     capture_output=True, text=True)
+                if res.returncode != 0:
+                    raise RuntimeError(res.stderr.strip() or "pandoc failed")
+        out.append(str(dest))
+    return out
+
+
+def describe(paths, key):
+    total = sum(os.path.getsize(p) for p in paths)
+    if len(paths) == 1:
+        return os.path.basename(paths[0]), f"{target_label(key)} · {human(total)}"
+    return f"{len(paths)} files", f"as {target_label(key)} · {human(total)}"
 
 
 def recent_names():
@@ -170,11 +315,19 @@ class Backend(QObject):
     deviceFound = Signal(str, str, bool)          # name, kind, seen nearby
     searchingChanged = Signal(bool)
     sendUpdate = Signal(str, str, float, str)     # name, state, progress 0..1, detail
+    payloadChanged = Signal(str, str, str, bool)  # title, subtitle, format key, converting
+    formatError = Signal(str)
 
-    def __init__(self, payload, target):
+    def __init__(self, payload, target, files=(), title="", subtitle=""):
         super().__init__()
         self.payload = payload        # args for owly send after --to NAME
         self.target = target
+        self.files = list(files)      # the originals
+        self.converted = {"original": (list(files), title, subtitle)}
+        self.fmt = "original"
+        self.converter = None
+        self.conv_dir = None
+        self.pending = None           # a device clicked while converting
         self.browse = None
         self.sender = None
         self.sending_to = ""
@@ -225,11 +378,72 @@ class Backend(QObject):
             self.browse = None
             self.searchingChanged.emit(False)
 
+    # --- format ---------------------------------------------------------------
+    @Slot(str)
+    def chooseFormat(self, key):
+        if self.sender or key == self.fmt:
+            return
+        if self.converter:                 # a newer choice wins
+            self.converter.finished.disconnect()
+            self.converter.kill()
+            self.converter = None
+        self.fmt = key
+        if key in self.converted:
+            self._use(key)
+            return
+        if self.conv_dir is None:
+            base = os.environ.get("XDG_RUNTIME_DIR")
+            base = base if base and os.path.isdir(base) else None
+            self.conv_dir = tempfile.mkdtemp(prefix="howly-share-", dir=base)
+        out = tempfile.mkdtemp(prefix=key + "-", dir=self.conv_dir)
+        self.payloadChanged.emit(*self.converted["original"][1:], key, True)
+        p = QProcess(self)
+        env = QProcessEnvironment.systemEnvironment()
+        env.insert("QT_QPA_PLATFORM", "offscreen")
+        p.setProcessEnvironment(env)
+        p.finished.connect(lambda code, _s, key=key, p=p: self._converted(key, p, code))
+        self.converter = p
+        p.start(sys.executable, [os.path.realpath(__file__), "--convert", key, "--out", out, *self.files])
+
+    def _converted(self, key, p, code):
+        self.converter = None
+        out = bytes(p.readAllStandardOutput()).decode("utf-8", "replace").splitlines()
+        err = bytes(p.readAllStandardError()).decode("utf-8", "replace").strip()
+        if code == 0 and len(out) == len(self.files):
+            self.converted[key] = (out, *describe(out, key))
+            self._use(key)
+        else:
+            self.fmt = "original"
+            self._use("original")
+            self.formatError.emit(f"Couldn't convert to {target_label(key)}"
+                                  + (f": {err.splitlines()[-1]}" if err else "."))
+            self.pending = None
+            if self.sending_to:
+                self._set("", 0.0, "")
+            return
+        if self.pending:
+            name, self.pending = self.pending, None
+            self._start_send(name)
+
+    def _use(self, key):
+        paths, title, subtitle = self.converted[key]
+        if not self.payload or self.payload[0] != "--url":
+            self.payload = list(paths)
+        self.payloadChanged.emit(title, subtitle, key, False)
+
     # --- send -----------------------------------------------------------------
     @Slot(str)
     def send(self, name):
-        if self.sender:
+        if self.sender or self.pending:
             return
+        if self.converter:                 # send once the conversion is done
+            self._stop_search()
+            self.sending_to, self.pending = name, name
+            self._set("looking", 0.0, "")
+            return
+        self._start_send(name)
+
+    def _start_send(self, name):
         self._stop_search()      # one radio user at a time keeps the card calm
         self.sending_to, self.buf, self.fail_detail = name, "", ""
         self._set("looking", 0.0, "")
@@ -295,6 +509,11 @@ class Backend(QObject):
     @Slot()
     def cancel(self):
         self._stop_search()
+        if self.converter:
+            self.converter.finished.disconnect()
+            self.converter.kill()
+            self.converter.waitForFinished(1000)
+            self.converter = None
         if self.sender:
             self.sender.finished.disconnect()
             self.sender.kill()
@@ -323,11 +542,29 @@ def main():
     ap.add_argument("--url")
     ap.add_argument("--to", default="")
     ap.add_argument("--cleanup")
+    ap.add_argument("--convert", metavar="FORMAT", help="convert FILES, print the new paths, exit")
+    ap.add_argument("--out", metavar="DIR", help="where --convert writes")
+    ap.add_argument("--formats", action="store_true", help="list the formats FILES can be sent as")
     a = ap.parse_args()
     if not a.files and not a.url:
         ap.error("give files or --url")
     files = [os.path.abspath(f) for f in a.files]
     payload = ["--url", a.url] if a.url else files
+
+    if a.convert or a.formats:            # no window: used by the share window and howly-drop
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"
+        _app = QGuiApplication(sys.argv[:1])
+        if a.formats:
+            for o in format_options(files)[0][1:]:
+                print(f"{o['key']}\t{o['label']}")
+            return 0
+        try:
+            for path in convert(files, a.convert, a.out or tempfile.mkdtemp(prefix="howly-")):
+                print(path)
+        except Exception as e:            # one clear line for the window
+            print(f"howly-share: {e}", file=sys.stderr)
+            return 1
+        return 0
 
     QGuiApplication.setApplicationName("howly")
     QGuiApplication.setDesktopFileName("howly")
@@ -340,7 +577,8 @@ def main():
         dark = theme == "dark"
 
     title, subtitle, thumb, icon = payload_info(files, a.url)
-    backend = Backend(payload, a.to)
+    formats, formats_note = ([], "") if a.url else format_options(files)
+    backend = Backend(payload, a.to, files, title, subtitle)
 
     engine = QQmlApplicationEngine()
     engine.warnings.connect(lambda ws: [print("howly-share:", w.toString(), file=sys.stderr) for w in ws])
@@ -353,6 +591,8 @@ def main():
     ctx.setContextProperty("payloadSubtitle", subtitle)
     ctx.setContextProperty("payloadThumb", thumb)
     ctx.setContextProperty("payloadIcon", icon or "text-x-generic")
+    ctx.setContextProperty("payloadFormats", formats)
+    ctx.setContextProperty("payloadFormatsNote", formats_note)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().with_name("howly-share.qml"))))
     if not engine.rootObjects():
         print("howly-share: could not load the window", file=sys.stderr)
@@ -371,6 +611,15 @@ def main():
         QTimer.singleShot(int(float(secs) * 1000), shoot)
         # ...and HOWLY_SHARE_SNAPSHOT_SEND=NAME:SECONDS clicks a device first
         # (used for the README screenshots).
+        # HOWLY_SHARE_SNAPSHOT_FORMAT=SECONDS opens the format menu,
+        # HOWLY_SHARE_SNAPSHOT_CHOOSE=KEY:SECONDS picks a format.
+        menu_at = os.environ.get("HOWLY_SHARE_SNAPSHOT_FORMAT")
+        if menu_at:
+            QTimer.singleShot(int(float(menu_at) * 1000), lambda: win.openFormats())
+        choose = os.environ.get("HOWLY_SHARE_SNAPSHOT_CHOOSE")
+        if choose:
+            key, _, at = choose.rpartition(":")
+            QTimer.singleShot(int(float(at) * 1000), lambda: backend.chooseFormat(key))
         click = os.environ.get("HOWLY_SHARE_SNAPSHOT_SEND")
         if click:
             who, _, at = click.rpartition(":")
@@ -378,6 +627,8 @@ def main():
 
     rc = app.exec()
     backend.cancel()
+    if backend.conv_dir:
+        shutil.rmtree(backend.conv_dir, ignore_errors=True)
     if a.cleanup:
         shutil.rmtree(a.cleanup, ignore_errors=True)
     return rc

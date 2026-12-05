@@ -10,7 +10,8 @@ Window {
     id: win
     readonly property int pad: 22                 // room for the shadow
     width: 452 + 2 * pad
-    height: card.implicitHeight + 2 * pad
+    // grows while the format menu reaches below the card
+    height: Math.max(card.implicitHeight, fmtOpen ? fmtMenu.y + fmtMenu.height + 8 : 0) + 2 * pad
     visible: true
     color: "transparent"
     flags: Qt.Dialog | Qt.FramelessWindowHint
@@ -33,7 +34,18 @@ Window {
     property bool wasActive: false
     property bool closing: false
     property string notice: ""                    // hint line under the devices
+    // what is being sent; the format menu can swap it for a converted copy
+    property string shownTitle: payloadTitle
+    property string shownSubtitle: payloadSubtitle
+    property string fmtCurrent: "original"
+    property bool converting: false
+    property bool fmtOpen: false
 
+    function openFormats() {
+        const p = fmtChip.mapToItem(frame, -6, fmtChip.height + 6)
+        fmtMenu.x = p.x; fmtMenu.y = p.y
+        fmtOpen = true
+    }
     function closeSoon(ms) { closeTimer.interval = ms; closeTimer.restart() }
     function closeNow() {
         if (closing) return
@@ -60,6 +72,13 @@ Window {
 
     Connections {
         target: backend
+        function onPayloadChanged(title, subtitle, key, converting) {
+            win.shownTitle = title
+            win.shownSubtitle = subtitle
+            win.fmtCurrent = key
+            win.converting = converting
+        }
+        function onFormatError(message) { win.notice = message }
         function onDeviceFound(name, kind, seen) {
             const i = indexOf(name)
             if (i < 0) {
@@ -93,7 +112,7 @@ Window {
         onTriggered: win.notice = "Not answering yet. On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
     }
 
-    Shortcut { sequence: "Escape"; onActivated: win.closeNow() }
+    Shortcut { sequence: "Escape"; onActivated: win.fmtOpen ? (win.fmtOpen = false) : win.closeNow() }
 
     // --- card -----------------------------------------------------------------
     Item {
@@ -121,6 +140,106 @@ Window {
             blur: 28
             offset.y: 8
             color: isDark ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0.09, 0.08, 0.23, 0.18)
+        }
+
+        // --- format menu (opened from the "PNG image" line) ----------------------
+        MouseArea {   // a click anywhere else closes it
+            anchors.fill: parent
+            anchors.margins: -win.pad
+            z: 20
+            visible: win.fmtOpen
+            onClicked: win.fmtOpen = false
+        }
+        RectangularShadow {
+            anchors.fill: fmtMenu
+            z: 20
+            visible: win.fmtOpen
+            radius: fmtMenu.radius
+            blur: 18
+            offset.y: 4
+            color: isDark ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(0.09, 0.08, 0.23, 0.16)
+        }
+        Rectangle {
+            id: fmtMenu
+            z: 21
+            visible: win.fmtOpen
+            width: 236
+            height: menuCol.implicitHeight + 12
+            radius: 12
+            color: win.cBg
+            border.color: win.cLine
+            border.width: 1
+            Column {
+                id: menuCol
+                x: 6; y: 6
+                width: parent.width - 12
+                Text {
+                    width: parent.width
+                    leftPadding: 10; topPadding: 4; bottomPadding: 6
+                    text: "Send as"
+                    color: win.cMuted
+                    font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.4
+                }
+                Repeater {
+                    model: payloadFormats
+                    Rectangle {
+                        required property var modelData
+                        width: menuCol.width; height: 32
+                        radius: 7
+                        color: rowArea.containsMouse ? win.cHover : "transparent"
+                        Shape {   // check mark on the current choice
+                            x: 10; anchors.verticalCenter: parent.verticalCenter
+                            width: 12; height: 9
+                            visible: modelData.key === win.fmtCurrent
+                            ShapePath {
+                                strokeColor: win.cAccent; strokeWidth: 1.8; fillColor: "transparent"
+                                capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                                startX: 1; startY: 4.5
+                                PathLine { x: 4.5; y: 8 }
+                                PathLine { x: 11; y: 1 }
+                            }
+                        }
+                        Text {
+                            x: 30; anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width - 30 - hint.width - 14
+                            text: modelData.label
+                            color: win.cText
+                            font.pixelSize: 13
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            id: hint
+                            anchors.right: parent.right; anchors.rightMargin: 10
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: modelData.hint
+                            color: win.cMuted
+                            font.pixelSize: 12
+                        }
+                        MouseArea {
+                            id: rowArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                win.fmtOpen = false
+                                win.notice = ""
+                                backend.chooseFormat(modelData.key)
+                            }
+                        }
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.name: modelData.label
+                    }
+                }
+                Text {
+                    visible: payloadFormatsNote !== ""
+                    width: parent.width
+                    leftPadding: 10; rightPadding: 10; topPadding: 6; bottomPadding: 2
+                    wrapMode: Text.WordWrap
+                    text: payloadFormatsNote
+                    color: win.cMuted
+                    font.pixelSize: 11
+                }
+            }
         }
 
         Rectangle {
@@ -188,17 +307,61 @@ Window {
                         spacing: 2
                         Text {
                             Layout.fillWidth: true
-                            text: payloadTitle
+                            text: win.shownTitle
                             color: win.cText
                             font.pixelSize: 15; font.weight: Font.DemiBold
                             elide: Text.ElideMiddle
                         }
-                        Text {
+                        // "PNG image · 1.2 MB": looks like plain text; on hover a box
+                        // shows it's a button that opens the format menu
+                        Item {
+                            id: fmtChip
+                            readonly property bool can: payloadFormats.length > 1 && !win.busy
+                            readonly property bool lit: can && (fmtArea.containsMouse || win.fmtOpen)
                             Layout.fillWidth: true
-                            text: payloadSubtitle
-                            color: win.cMuted
-                            font.pixelSize: 13
-                            elide: Text.ElideRight
+                            implicitHeight: subText.implicitHeight
+                            Rectangle {
+                                x: -6; y: -3
+                                width: subText.width + 12 + (fmtChip.lit ? 13 : 0)
+                                height: subText.height + 6
+                                radius: 7
+                                color: win.fmtOpen || fmtArea.pressed ? win.cHover : "transparent"
+                                border.width: 1
+                                border.color: win.cLine
+                                visible: fmtChip.lit
+                            }
+                            Text {
+                                id: subText
+                                width: Math.min(implicitWidth, fmtChip.width - 22)
+                                text: win.converting ? "Converting …" : win.shownSubtitle
+                                color: win.cMuted
+                                font.pixelSize: 13
+                                elide: Text.ElideRight
+                            }
+                            Shape {   // chevron, only while lit
+                                x: subText.width + 4
+                                anchors.verticalCenter: subText.verticalCenter
+                                width: 8; height: 5
+                                visible: fmtChip.lit
+                                ShapePath {
+                                    strokeColor: win.cMuted; strokeWidth: 1.5; fillColor: "transparent"
+                                    capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                                    startX: 0.5; startY: 0.5
+                                    PathLine { x: 4; y: 4.5 }
+                                    PathLine { x: 7.5; y: 0.5 }
+                                }
+                            }
+                            MouseArea {
+                                id: fmtArea
+                                x: -6; y: -3
+                                width: subText.width + 25; height: subText.height + 6
+                                enabled: fmtChip.can
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: win.fmtOpen ? (win.fmtOpen = false) : win.openFormats()
+                                Accessible.role: Accessible.Button
+                                Accessible.name: "Send as: " + subText.text
+                            }
                         }
                     }
                     // close button

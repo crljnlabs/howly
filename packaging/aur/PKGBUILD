@@ -18,6 +18,11 @@ package_howly() {
               'zenity: GTK dialogs/progress as a fallback without pyside6'
               'wl-clipboard: clipboard send/receive on Wayland'
               'xclip: clipboard send/receive on X11'
+              'qt6-imageformats: send pictures as WebP'
+              'kimageformats: send pictures as HEIC/AVIF, open HEIC (with libheif, libavif)'
+              'libheif: HEIC support for kimageformats'
+              'libavif: AVIF support for kimageformats'
+              'pandoc-cli: send text and Markdown as a web page or Word document'
               'howly-kde: Dolphin right-click menu'
               'howly-gnome: Nautilus right-click menu')
   backup=('etc/howly/howly.conf')
