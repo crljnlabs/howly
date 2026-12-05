@@ -9,6 +9,9 @@
 [![AUR](https://img.shields.io/aur/version/howly?label=AUR&color=5D5BC0)](https://aur.archlinux.org/pkgbase/howly)
 [![License: MIT](https://img.shields.io/badge/license-MIT-34327E)](LICENSE)
 ![Linux](https://img.shields.io/badge/platform-Linux-17163A)
+![KDE Plasma 6 · GNOME](https://img.shields.io/badge/desktop-KDE%20Plasma%206%20%C2%B7%20GNOME-17163A)
+[![owly](https://img.shields.io/badge/built%20on-owly%200.5-F5B83D)](https://github.com/t4t5/owly)
+[![GitHub stars](https://img.shields.io/github/stars/crljnlabs/howly?style=flat&color=5D5BC0)](https://github.com/crljnlabs/howly/stargazers)
 
 [Install](#install) · [Features](#features) · [Usage](#usage) · [Configuration](#configuration) · [FAQ](#faq)
 
@@ -66,8 +69,9 @@ a friendly CLI.
 
 ## Requirements
 
-howly is the friendly layer; the hard part is the radio. That has real
-requirements:
+> [!IMPORTANT]
+> howly needs a Wi-Fi card that owly supports. Not every card can do it: check
+> owly's list before you start.
 
 - **[owly](https://github.com/t4t5/owly) ≥ 0.5.0**, pointed at a **Wi-Fi card that
   owly supports**: it needs active monitor mode, ideally on 5 GHz. Run
@@ -76,8 +80,7 @@ requirements:
 - For the share window: **PySide6** (`pyside6`).
 
 Tested on Arch Linux with KDE Plasma 6 and a MediaTek MT7612U USB adapter
-(`mt76x2u`). The GNOME menu is included but hasn't been tested by the author yet.
-Check owly's README for which Wi-Fi cards work.
+(`mt76x2u`). The GNOME menu is included but not tested yet.
 
 ## Install
 
@@ -110,8 +113,9 @@ cd howly && ./install.sh        # core + menus for the file managers it finds
 
 ## Usage
 
-**On the iPhone:** Control Center → AirDrop → **Everyone for 10 Minutes**, and keep
-it unlocked while sending.
+> [!TIP]
+> On the iPhone: Control Center → AirDrop → **Everyone for 10 Minutes**, and keep
+> it unlocked while sending.
 
 ### Receive
 
@@ -131,6 +135,9 @@ Send Sunset.jpg (52.9KB) to …
 
 ⠼ searching nearby …   ↑↓ choose · Enter send · q cancel
 ```
+
+Choose with <kbd>↑</kbd> <kbd>↓</kbd>, send with <kbd>Enter</kbd>, cancel with <kbd>q</kbd>:
+devices show up while the search is still running.
 
 ```console
  → 📱 Alex's iPhone
@@ -207,10 +214,9 @@ howly trusted                   # list trusted devices
 howly untrust "Alex's iPhone"   # remove it again
 ```
 
-`known` matches the device **name**, which can be spoofed. It saves you prompts;
-it is not a security boundary. Spoof-proof trust needs owly to expose the sender's
-key fingerprint, requested upstream in
-[t4t5/owly#159](https://github.com/t4t5/owly/issues/159).
+> [!WARNING]
+> `known` goes by the device **name**, and a name can be faked. It saves you
+> prompts, but it doesn't prove who is sending.
 
 ## FAQ
 
@@ -219,10 +225,9 @@ key fingerprint, requested upstream in
 
 Sending **to** an iPhone set to Contacts Only can't work. Such an iPhone only
 answers senders that carry an identity Apple signed for their Apple ID, and a
-Linux computer can't get one (owly's `docs/SPEC.md`, §7). Use **Everyone for 10
-Minutes**. Sending **from** the iPhone to Linux should not be affected, because that
-setting decides who may send *to* the iPhone; this hasn't been verified on a
-device yet.
+Linux computer can't get one. Use **Everyone for 10 Minutes**. The setting only
+decides who may send *to* the iPhone, so sending from the iPhone to Linux should
+still work.
 </details>
 
 <details>
@@ -233,27 +238,17 @@ asking. Tap Decline on the iPhone and send again.
 </details>
 
 <details>
-<summary><b>Can the iPhone show the owl instead of a generic icon?</b></summary>
-
-No. A receiver only tells the iPhone a device model, and the iPhone picks one of
-its own built-in symbols for it. Pictures are only shown for contacts.
-</details>
-
-<details>
 <summary><b>The entry is missing from Dolphin's right-click menu.</b></summary>
 
-Restart Dolphin (`killall dolphin`) and check *Settings → Configure Dolphin →
-Context Menu*. With the per-user `install.sh`, the entry calls
-`~/.local/bin/howly-drop` by its full path, because Dolphin started from Plasma
-usually doesn't have `~/.local/bin` on its `PATH`.
+Restart Dolphin (`killall dolphin`). If it's still missing, check
+*Settings → Configure Dolphin → Context Menu*.
 </details>
 
 <details>
 <summary><b>An owly update broke howly.</b></summary>
 
-howly reads owly's command output and is tested against owly **0.5.0**; the
-receiver logs a note when it sees another version (`howly log`). Until howly catches up, you can go back to
-the tested version:
+howly is tested with owly **0.5.0** and notes in its log (`howly log`) when it
+finds another version. Until howly catches up, go back to the tested version:
 
 ```bash
 git clone https://github.com/t4t5/owly && cd owly
@@ -263,32 +258,27 @@ git checkout v0.5.0 && makepkg -si
 
 ## How it works
 
-```
- Dolphin / Nautilus ─┐
- howly-drop (CLI) ───┼─▶ owly send ─┐
-                     │              ├─▶ owlyd ─▶ Wi-Fi card (AWDL) ─▶ iPhone · iPad · Mac
- howly.service ──────┴─▶ owly receive ┘
-   └─ notifications, clipboard, ~/Downloads
+```mermaid
+flowchart LR
+    menu["Right-click menu<br/>share window"] --> send["owly send"]
+    cli["howly-drop"] --> send
+    rx["howly receiver<br/>(runs in the background)"] --> recv["owly receive"]
+    send --> radio["owly + Wi-Fi card"]
+    recv --> radio
+    radio <-->|AWDL| apple["iPhone · iPad · Mac"]
+    rx --> out["notifications<br/>clipboard · Downloads"]
 ```
 
 owly speaks Apple's Wi-Fi link (AWDL) and the sharing protocol on top of it. howly
-runs owly's commands, reads their output, and turns it into windows, notifications
-and files. It contains no Apple code.
+runs owly, reads what it reports, and turns that into windows, notifications and
+files.
 
 ## Credits
 
-- [owly](https://github.com/t4t5/owly) by t4t5: the AWDL and sharing stack howly
-  builds on.
-- [OWL](https://github.com/seemoo-lab/owl) and
-  [OpenDrop](https://github.com/seemoo-lab/opendrop) by the Secure Mobile
-  Networking Lab (SEEMOO), TU Darmstadt: the research that made this possible.
+howly stands on [**owly**](https://github.com/t4t5/owly) by t4t5, which does all
+the radio and protocol work.
 
-## Legal
+---
 
-howly is **not affiliated with or endorsed by Apple Inc.** AirDrop, iPhone, iPad
-and Mac are trademarks of Apple Inc., used here only to describe compatibility.
-
-howly is MIT-licensed ([LICENSE](LICENSE)). owly is MIT; OWL and OpenDrop are
-GPLv3. howly only runs `owly` as a separate program.
-
-Maintainers: see [docs/RELEASING.md](docs/RELEASING.md) for publishing to the AUR.
+<sub>howly is not affiliated with or endorsed by Apple Inc. AirDrop, iPhone, iPad
+and Mac are trademarks of Apple Inc., used here only to describe compatibility.</sub>
