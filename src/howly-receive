@@ -9,7 +9,9 @@
 #                   auto      (default) accept everyone straight to HOWLY_DIR
 #                   ask       hold each file, ask (dialog) to accept or reject
 #                   known     auto-accept trusted senders, ask for the rest
-#   TEXT_ACTION   .txt/.text/.md handling: ask (default) | clipboard | file
+#   TEXT_ACTION   .txt/.text/.md:  ask (default) | clipboard | clipboard_and_file | file
+#   IMAGE_ACTION  pictures:        file (default) | clipboard | clipboard_and_file | ask
+#                 clipboard = clipboard only, with a Save button in the notification
 #
 # NOTE on "known": trust is matched by device *name*, which an attacker can
 # spoof. It's a convenience (fewer prompts), not a security guarantee. Real
@@ -20,7 +22,7 @@ DIR="${HOWLY_DIR:-${AIRDROP_DIR:-$HOME/Downloads}}"   # AIRDROP_* = old names, s
 NAME="${HOWLY_NAME:-${AIRDROP_NAME:-$(uname -n)}}"
 ACCEPT_MODE="${ACCEPT_MODE:-auto}"
 TEXT_ACTION="${TEXT_ACTION:-ask}"
-IMAGE_ACTION="${IMAGE_ACTION:-file}"   # file | clipboard | clipboard_and_file | ask
+IMAGE_ACTION="${IMAGE_ACTION:-file}"
 TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
 RECENT="$CACHE_DIR/recent"
@@ -58,21 +60,17 @@ ask_yesno() {   # graphical yes/no; returns 1 (no) if there is no UI
   else return 2; fi
 }
 
-handle_text() {   # clipboard vs file for a received text file (already in $DIR)
-  local path="$1" sender="$2" i action="$TEXT_ACTION"
-  for i in $(seq 1 20); do [[ -s "$path" ]] && break; sleep 0.3; done
-  [[ -s "$path" ]] || return
-  if [[ "$action" == ask ]]; then
-    if ask_yesno "Text from $sender received.\nCopy to clipboard? (No = keep the file)"; then
-      action=clipboard
-    else
-      action=file
-    fi
-  fi
-  if [[ "$action" == clipboard ]]; then
-    if clip_copy < "$path"; then rm -f "$path"; notify "Text from $sender copied to clipboard"
-    else notify "No clipboard available; kept $path"; fi
-  fi
+# --- clipboard-only items ----------------------------------------------------
+# With TEXT_ACTION/IMAGE_ACTION=clipboard the item goes to the clipboard and its
+# file is held here for a day, so the notification's "Save" button can still
+# put it into $DIR. Older held items are removed when the service starts.
+HOLD_DIR="$CACHE_DIR/held"
+mkdir -p "$HOLD_DIR"
+find "$HOLD_DIR" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} + 2>/dev/null
+
+text_preview() {   # first ~120 characters on one line, safe for notification markup
+  head -c 400 "$1" | tr '\n\t' '  ' | sed -E 's/ +/ /g; s/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' \
+    | awk '{ if (length($0) > 120) print substr($0, 1, 119) "…"; else print }'
 }
 
 img_mime() {   # guess an image mime type from the extension
@@ -88,34 +86,43 @@ img_clip_copy() {   # copy stdin to the clipboard as the given image mime type
   elif command -v xclip   >/dev/null; then xclip -selection clipboard -t "$mime" -i
   else return 1; fi
 }
-handle_image() {   # optionally also copy a received image to the clipboard (keeps the file)
-  local path="$1" sender="$2" action="$IMAGE_ACTION"
-  [[ "$action" == file ]] && return
-  if [[ "$action" == ask ]]; then
-    ask_yesno "Image \"$(basename "$path")\" from $sender.\nCopy to clipboard too?" && action=clipboard_and_file || action=file
-  fi
-  case "$action" in clipboard|clipboard_and_file) ;; *) return ;; esac
-  if img_clip_copy "$(img_mime "$path")" < "$path"; then
-    notify "Image from $sender copied to clipboard"
-    [[ "$action" == clipboard ]] && rm -f "$path"   # clipboard-only: drop the file
-  else
-    notify "No image clipboard tool (install wl-clipboard); kept the file"
-  fi
-}
-
 notify_file() {   # "received" notification with Open / Show-folder buttons
   # $3 = id of this transfer's progress notification: replace it, don't stack.
-  local path="$1" sender="$2" nid="${3:-}" f icon=howly; f="$(basename "$path")"
+  # $4 = title (default "Received from <sender>"), $5 = extra line for the body.
+  local path="$1" sender="$2" nid="${3:-}" title="${4:-Received from $2}" note="${5:-}" f icon=howly
+  f="$(basename "$path")"
   case "${f,,}" in   # photos: show the picture itself as the notification image
     *.png|*.jpg|*.jpeg|*.gif|*.webp|*.bmp) icon="$path" ;;
   esac
   ( a=$(notify-send -a howly -i "$icon" ${nid:+-r "$nid"} \
          -A "open=Open" -A "folder=Show folder" \
-         "Received from $sender" "$f" 2>/dev/null)
+         "$title" "$f${note:+
+$note}" 2>/dev/null)
     case "$a" in
       open)   xdg-open "$path"            >/dev/null 2>&1 ;;
       folder) xdg-open "$(dirname "$path")" >/dev/null 2>&1 ;;
     esac ) &
+}
+
+notify_held() {   # clipboard-only item: "copied" notification with a Save button
+  local held="$1" sender="$2" nid="${3:-}" kind="$4" f icon=howly title body
+  f="$(basename "$held")"
+  if [[ "$kind" == image ]]; then
+    icon="$held"; title="Image from $sender copied"; body="$f"
+  else
+    title="Text from $sender copied"; body="$(text_preview "$held")"
+  fi
+  ( a=$(notify-send -a howly -i "$icon" ${nid:+-r "$nid"} -A "save=Save" \
+         "$title" "$body" 2>/dev/null)
+    if [[ "$a" == save ]]; then
+      local dest; dest="$(unique_dest "$f")"
+      if mv -n "$held" "$dest"; then
+        rmdir "$(dirname "$held")" 2>/dev/null
+        notify_file "$dest" "$sender" "" "Saved"
+      else
+        notify "Couldn't save \"$f\" (it was kept for a day only)"
+      fi
+    fi ) &
 }
 
 # --- one progress notification per incoming transfer --------------------------
@@ -170,13 +177,37 @@ unique_dest() {   # $DIR/name, or "name (1).ext", "name (2).ext", … if taken
   printf '%s\n' "$DIR/$base ($n)$ext"
 }
 
-finish_file() {   # a file that ended up in $DIR: notify + text/image handling
-  local path="$1" sender="$2" nid="${3:-}" f; f="$(basename "$path")"
-  notify_file "$path" "$sender" "$nid"
+finish_file() {   # a file that ended up in $DIR: clipboard policy + notification
+  local path="$1" sender="$2" nid="${3:-}" f kind action held
+  f="$(basename "$path")"
   case "${f,,}" in
-    *.txt|*.text|*.md)                        handle_text  "$path" "$sender" ;;
-    *.png|*.jpg|*.jpeg|*.gif|*.webp|*.bmp|*.heic) handle_image "$path" "$sender" ;;
+    *.txt|*.text|*.md)                            kind=text;  action="$TEXT_ACTION" ;;
+    *.png|*.jpg|*.jpeg|*.gif|*.webp|*.bmp|*.heic) kind=image; action="$IMAGE_ACTION" ;;
+    *) notify_file "$path" "$sender" "$nid"; return ;;
   esac
+  if [[ "$action" == ask ]]; then
+    if [[ $kind == text ]]; then
+      ask_yesno "Text from $sender received.\nCopy to clipboard only? (No = save the file)" \
+        && action=clipboard || action=file
+    else
+      ask_yesno "Image \"$f\" from $sender.\nAlso copy it to the clipboard?" \
+        && action=clipboard_and_file || action=file
+    fi
+  fi
+  [[ "$action" == file ]] && { notify_file "$path" "$sender" "$nid"; return; }
+
+  if [[ $kind == text ]]; then clip_copy < "$path"
+  else img_clip_copy "$(img_mime "$path")" < "$path"; fi
+  if [[ $? -ne 0 ]]; then
+    notify_file "$path" "$sender" "$nid" "" "No clipboard available (install wl-clipboard) — kept the file."
+    return
+  fi
+  if [[ "$action" == clipboard_and_file ]]; then
+    notify_file "$path" "$sender" "$nid" "" "Also copied to the clipboard."
+  else   # clipboard only: hold the file for the Save button
+    held="$(mktemp -d "$HOLD_DIR/XXXXXX")/$f"
+    mv "$path" "$held" && notify_held "$held" "$sender" "$nid" "$kind"
+  fi
 }
 
 gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)

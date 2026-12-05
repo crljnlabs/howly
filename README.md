@@ -86,19 +86,19 @@ verified on a device).
 
 ## Clipboard & configuration
 
-Received **text files** (`.txt`/`.text`/`.md`) can go straight to the clipboard.
-Set `TEXT_ACTION` in the config (`/etc/howly/howly.conf` system-wide, or
-`~/.config/howly/howly.conf` per user), then restart the service:
+Received **text** (`.txt`/`.text`/`.md`) and **pictures** can go to the
+clipboard. Set `TEXT_ACTION` / `IMAGE_ACTION` in the config
+(`~/.config/howly/howly.conf` per user, `/etc/howly/howly.conf` system-wide),
+then run `howly reload`:
 
-| `TEXT_ACTION` | behaviour |
+| value | behaviour |
 |---|---|
-| `ask` (default) | pop a dialog: clipboard or keep file (needs a desktop) |
-| `clipboard` | copy to clipboard, drop the file — no dialog |
-| `file` | always keep the file — headless-friendly |
+| `file` | just save the file (default for pictures; headless-friendly) |
+| `clipboard` | clipboard only; the notification has a **Save** button (the file is kept for a day, so Save still works) |
+| `clipboard_and_file` | save the file and copy it |
+| `ask` | a dialog decides (default for text) |
 
-Received **images** can also go to the clipboard — `IMAGE_ACTION=clipboard`
-(clipboard only), `clipboard_and_file` (both), or `ask`. Received-file
-notifications have **Open** and **Show folder** buttons.
+Received-file notifications have **Open** and **Show folder** buttons.
 
 The same config sets `HOWLY_DIR` (download folder) and `HOWLY_NAME` (the name
 others see). Clipboard support needs **wl-clipboard** (Wayland) or **xclip/xsel**

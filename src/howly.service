@@ -9,7 +9,7 @@ Type=simple
 ExecStart=/usr/bin/howly-receive
 Restart=always
 RestartSec=3
-# Settings (AIRDROP_DIR, AIRDROP_NAME, TEXT_ACTION) come from howly.conf.
+# Settings (HOWLY_DIR, HOWLY_NAME, TEXT_ACTION, IMAGE_ACTION, …) come from howly.conf.
 # The leading "-" makes each file optional.
 EnvironmentFile=-/etc/howly/howly.conf
 EnvironmentFile=-%h/.config/howly/howly.conf
