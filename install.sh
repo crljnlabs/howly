@@ -68,7 +68,8 @@ command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true   #
 # Sample config (don't clobber an existing one).
 [[ -f "$CONFDIR/howly.conf" ]] || install -m 644 "$SRC/howly.conf" "$CONFDIR/howly.conf"
 # Point the user service at the per-user binary path.
-sed "s|^ExecStart=.*|ExecStart=$BIN/howly-receive|" "$SRC/howly.service" > "$UNITS/$SERVICE"
+sed -e "s|^ExecStart=.*|ExecStart=$BIN/howly-receive|" \
+    -e "s|^ExecStop=.*|ExecStop=$BIN/howly-receive --stop|" "$SRC/howly.service" > "$UNITS/$SERVICE"
 systemctl --user daemon-reload
 systemctl --user enable "$SERVICE"
 systemctl --user restart "$SERVICE"   # restart so an update takes effect

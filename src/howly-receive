@@ -18,6 +18,26 @@
 # device trust needs owly to expose the peer's key fingerprint (see docs/).
 set -uo pipefail
 
+# --stop (the service's ExecStop): let owly withdraw its announcement before the
+# radio goes away. Killed outright it can't, and nearby devices then keep
+# listing this computer twice for up to 75 minutes (owly's mDNS record TTL).
+# Only the owly of this service is asked: the one in our own cgroup.
+if [[ "${1:-}" == "--stop" ]]; then
+  cg="$(cat /proc/self/cgroup 2>/dev/null)"
+  pids=()
+  for p in $(pgrep -x owly 2>/dev/null); do
+    [[ "$(cat "/proc/$p/cgroup" 2>/dev/null)" == "$cg" ]] || continue
+    tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q '^owly receive' || continue
+    kill -INT "$p" 2>/dev/null && pids+=("$p")
+  done
+  for _ in $(seq 1 10); do   # up to 2.5 s for the goodbye
+    alive=0; for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null && alive=1; done
+    (( alive )) || break
+    sleep 0.25
+  done
+  exit 0
+fi
+
 # The app icon as a file path: Plasma doesn't always resolve the icon name
 # "howly" (it then shows a generic file symbol), but it always shows a file.
 HOWLY_ICON=howly
@@ -290,6 +310,18 @@ gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)
 owly radio up >/dev/null 2>&1 &
 RADIO_PID=$!
 trap 'kill "$RADIO_PID" 2>/dev/null || true' EXIT
+
+# After the computer sleeps, the USB Wi-Fi card is reset on wake and loses the
+# monitor setup, while owly keeps running and receives nothing. On wake, end
+# the service; systemd restarts it (Restart=always) and that sets the radio up
+# afresh. logind announces sleep and wake as PrepareForSleep(true/false).
+( gdbus monitor --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 2>/dev/null |
+    while IFS= read -r ev; do
+      if [[ "$ev" == *PrepareForSleep*false* ]]; then
+        echo "howly: woke from sleep, restarting the radio" >&2
+        kill -TERM $$ 2>/dev/null; exit 0
+      fi
+    done ) &
 
 # Wait for awdl0 to actually appear before receiving, so owly receive doesn't
 # hit ENODEV on a slow start (which would otherwise churn the service).

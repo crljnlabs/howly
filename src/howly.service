@@ -7,6 +7,8 @@ PartOf=graphical-session.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/howly-receive
+# Let owly sign off (nearby devices drop this computer at once) before the stop.
+ExecStop=/usr/bin/howly-receive --stop
 Restart=always
 RestartSec=3
 # Settings (HOWLY_DIR, HOWLY_NAME, TEXT_ACTION, IMAGE_ACTION, …) come from howly.conf.

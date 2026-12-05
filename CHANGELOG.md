@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Receiving keeps working after the computer sleeps: on wake howly sets the
+  radio up afresh (the USB Wi-Fi card is reset while asleep).
+- Stopping or restarting howly lets owly sign off first, so nearby devices
+  shouldn't list this computer twice anymore.
 - Receiving in Plasma shows a real progress bar with speed and file count
   ("2 of 3"), the same view Dolphin uses for copies. Other desktops keep the
   percentage in the notification.
