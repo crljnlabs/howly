@@ -55,6 +55,8 @@ def my_name():
 
 NAME_ARGS = ["--name", my_name()] if my_name() else []
 
+ASK_GIVE_UP = 20          # s, owly-airdrop proto/sender.rs ASK_TIMEOUT (0.5.0)
+
 BROWSE_LINE = re.compile(r'^\S+\s+"((?:[^"\\]|\\.)*)"')
 PROGRESS = re.compile(r'^(\d+) / (\d+) bytes$')
 
@@ -260,6 +262,7 @@ class Backend(QObject):
         elif line.startswith("looking for"):
             self._set("looking", 0.0, "")
         elif line.startswith("sending to"):
+            self.ask_started = time.monotonic()
             self._set("asking", 0.0, "")
         elif line == "accepted":
             self._set("sending", 0.0, "")
@@ -275,7 +278,14 @@ class Backend(QObject):
             remember(name)
             self._set("done", 1.0, "")
         elif code == 1:
-            self._set("declined", 0.0, "")
+            # owly 0.5.0 gives up on an unanswered request after 20 s and calls
+            # it "declined" (ASK_TIMEOUT, ASK-2a), while the iPhone keeps
+            # asking. Tell that apart from a real tap on Decline.
+            waited = time.monotonic() - getattr(self, "ask_started", time.monotonic())
+            if self.state == "asking" and waited >= ASK_GIVE_UP - 2:
+                self._set("unanswered", 0.0, "")
+            else:
+                self._set("declined", 0.0, "")
         else:
             detail = self.fail_detail or "No answer"
             if "no AWDL peer" in detail or "answered" in detail:

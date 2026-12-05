@@ -237,16 +237,24 @@ pick_plain() {
 # ---------------------------------------------------------------------------
 render_cli() {   # reads owly send output, draws one status line
   local who="$1" line part buf="" state=looking frame=0 t0=$SECONDS spin='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-  local sent=0 total=0 pct bar w=28 fill hinted=0 rc
+  local sent=0 total=0 pct bar w=28 fill hinted=0 rc ask_t0=$SECONDS
   handle() {   # one (possibly still unterminated) line of owly output
     case "$1" in
       "looking for"*)  state=looking ;;
-      "sending to"*)   state=asking ;;
+      "sending to"*)   state=asking; ask_t0=$SECONDS ;;
       accepted)        state=sending ;;
       *" / "*" bytes")
         state=sending; sent="${1%% / *}"; total="${1#* / }"; total="${total%% bytes}" ;;
       delivered)       state=done;     printf '\r\033[K\033[32m✓\033[0m Sent to %s\n' "$who" >&2 ;;
-      declined)        state=done;     printf '\r\033[K\033[31m✗\033[0m %s declined\n' "$who" >&2 ;;
+      declined)
+        # owly 0.5.0 gives up on an unanswered request after 20 s and reports
+        # it as "declined", while the iPhone keeps asking
+        if [[ $state == asking ]] && (( SECONDS - ask_t0 >= 18 )); then
+          printf '\r\033[K\033[33m!\033[0m %s didn'"'"'t answer in time. If it still asks, tap Decline there, then try again.\n' "$who" >&2
+        else
+          printf '\r\033[K\033[31m✗\033[0m %s declined\n' "$who" >&2
+        fi
+        state=done ;;
       "failed: "*)     state=done;     printf '\r\033[K\033[31m✗\033[0m Failed: %s\n' "${1#failed: }" >&2 ;;
       [Ee]rror*|*"no AWDL peer"*) printf '\r\033[K\033[31m✗\033[0m %s\n' "$1" >&2 ;;
     esac

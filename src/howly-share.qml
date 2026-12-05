@@ -85,6 +85,8 @@ Window {
             else lookingHint.stop()
             if (state === "done") { win.notice = ""; win.closeSoon(1400) }
             if (state === "declined") win.notice = name + " declined."
+            if (state === "unanswered")
+                win.notice = name + " didn't answer in time. If it still asks, tap Decline there, then try again."
             if (state === "failed") win.notice = name + " didn't answer. On the iPhone: Control Center → AirDrop → Everyone for 10 Minutes."
         }
     }
@@ -132,16 +134,39 @@ Window {
             border.color: win.cLine
             border.width: 1
 
+            Rectangle {   // grip: the window can be moved by its top
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 7
+                width: 36; height: 4; radius: 2
+                color: win.cLine
+                opacity: topDrag.hovered || grabMove.active ? 1 : 0.6
+            }
+            Item {   // drag area along the top edge, above the content
+                id: topBand
+                width: parent.width; height: 18
+                z: 2
+                HoverHandler { id: topDrag; cursorShape: Qt.SizeAllCursor }
+                DragHandler {
+                    id: grabMove
+                    target: null
+                    onActiveChanged: if (active) win.startSystemMove()
+                }
+            }
+
             ColumnLayout {
                 id: content
                 x: 20; y: 18
                 width: parent.width - 40
                 spacing: 14
 
-                // header: what is being shared
+                // header: what is being shared (drag it to move the window)
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 14
+                    DragHandler {
+                        target: null
+                        onActiveChanged: if (active) win.startSystemMove()
+                    }
                     Item {
                         Layout.preferredWidth: 52; Layout.preferredHeight: 52
                         Rectangle { anchors.fill: parent; radius: 12; color: win.cAvatar; visible: payloadThumb === "" }
@@ -380,12 +405,14 @@ Window {
                         case "sending":  return Math.round(tile.progress * 100) + " %"
                         case "done":     return "Sent"
                         case "declined": return "Declined"
+                        case "unanswered": return "No answer"
                         case "failed":   return "Not reached"
                         default:         return tile.seen ? "" : "Not nearby"
                         }
                     }
                     color: tile.phase === "done" ? win.cOk
                          : (tile.phase === "declined" || tile.phase === "failed") ? win.cBad
+                         : tile.phase === "unanswered" ? win.cWarn
                          : win.cMuted
                 }
 
