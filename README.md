@@ -124,12 +124,30 @@ makepkg -si
 (or reinstall a cached package with `pacman -U`). Then it won't upgrade until you
 choose to.
 
-## Security note
+## Accepting files (trust)
 
-The receiver runs `owly receive --accept`: it **auto-accepts every** incoming
-file while a sender has AirDrop on "Everyone". Convenient, but anyone in range
-can send you files. To require confirmation, drop `--accept` from
-`howly-receive` and run `owly receive` in a terminal.
+By default the receiver accepts from anyone (`ACCEPT_MODE=auto`). You can gate it
+in `howly.conf`:
+
+| `ACCEPT_MODE` | behaviour |
+|---|---|
+| `auto` (default) | accept everyone straight into `~/Downloads` |
+| `ask` | hold each file, pop a dialog to accept or reject |
+| `known` | auto-accept trusted senders, ask for the rest |
+
+Manage trusted senders:
+```bash
+howly trust "Mein iPhone"     # or answer "always accept" at the first prompt
+howly trusted                 # list    howly untrust "Mein iPhone"   # remove
+```
+
+**Honest limitation:** `known` matches the device **name**, which an attacker can
+spoof — so it is a *convenience* (fewer prompts), **not** a security boundary.
+Real, spoof-proof device trust needs owly to expose the sender's key fingerprint
+(trust-on-first-use, like SSH `known_hosts`); there's a draft feature request in
+[`docs/owly-trust-feature-request.md`](docs/owly-trust-feature-request.md). In
+`ask`/`known` mode files first land in a quarantine folder
+(`~/.cache/howly/inbox`) and only move to `~/Downloads` once accepted.
 
 ## Publishing to the AUR (for maintainers)
 

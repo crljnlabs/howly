@@ -2,6 +2,7 @@
 # howly — top-level helper for the howly AirDrop tools.
 set -uo pipefail
 SERVICE=howly.service
+KNOWN="${XDG_CACHE_HOME:-$HOME/.cache}/howly/known"
 
 cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 
@@ -11,6 +12,16 @@ case "$cmd" in
   reload|restart)  systemctl --user restart "$SERVICE" && echo "howly receiver reloaded (howly.conf re-read)." ;;
   status)          systemctl --user status "$SERVICE" --no-pager ;;
   log)             journalctl --user -u "$SERVICE" -f ;;
+  trusted)         [[ -s "$KNOWN" ]] && cat "$KNOWN" || echo "(no trusted devices yet)" ;;
+  trust)
+    [[ -n "${1:-}" ]] || { echo "usage: howly trust \"Device Name\"" >&2; exit 2; }
+    mkdir -p "$(dirname "$KNOWN")"
+    grep -qxF "$1" "$KNOWN" 2>/dev/null || printf '%s\n' "$1" >> "$KNOWN"
+    echo "trusted: $1  (name-based — convenience, not spoof-proof)" ;;
+  untrust)
+    [[ -n "${1:-}" ]] || { echo "usage: howly untrust \"Device Name\"" >&2; exit 2; }
+    [[ -f "$KNOWN" ]] && { grep -vxF "$1" "$KNOWN" > "$KNOWN.tmp" || true; mv "$KNOWN.tmp" "$KNOWN"; }
+    echo "untrusted: $1" ;;
   ""|-h|--help)
     cat <<'EOF'
 howly — AirDrop-compatible sharing for Linux (built on owly)
@@ -20,6 +31,8 @@ howly — AirDrop-compatible sharing for Linux (built on owly)
   howly reload         apply howly.conf changes (restarts the receiver service)
   howly status         receiver service status
   howly log            follow the receiver log
+  howly trusted        list trusted senders (for ACCEPT_MODE=known)
+  howly trust NAME     trust a sender by name    howly untrust NAME   remove it
 
 Received files arrive in ~/Downloads (configurable in howly.conf).
 EOF

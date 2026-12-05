@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
-# howly-receive — hold the AWDL radio up and receive AirDrop files into a folder,
-# with a desktop notification per file. Started by howly.service.
+# howly-receive — hold the AWDL radio up and receive AirDrop files, with desktop
+# notifications and an optional accept policy. Started by howly.service.
 #
-# Settings come from the environment (set them in howly.conf, loaded by the
-# service via EnvironmentFile):
-#   AIRDROP_DIR    where files go            (default: ~/Downloads)
-#   AIRDROP_NAME   the name others see       (default: this host's name)
-#   TEXT_ACTION    what to do with received .txt files:
-#                    ask       (default) pop a dialog: clipboard or keep file
-#                    clipboard copy to clipboard and drop the file (no dialog)
-#                    file      always keep the file (headless-friendly)
+# Settings (set them in howly.conf, loaded by the service via EnvironmentFile):
+#   AIRDROP_DIR   where accepted files go     (default: ~/Downloads)
+#   AIRDROP_NAME  the name others see         (default: this host's name)
+#   ACCEPT_MODE   who may send you files:
+#                   auto      (default) accept everyone straight to AIRDROP_DIR
+#                   ask       hold each file, ask (dialog) to accept or reject
+#                   known     auto-accept trusted senders, ask for the rest
+#   TEXT_ACTION   .txt/.text/.md handling: ask (default) | clipboard | file
+#
+# NOTE on "known": trust is matched by device *name*, which an attacker can
+# spoof. It's a convenience (fewer prompts), not a security guarantee. Real
+# device trust needs owly to expose the peer's key fingerprint (see docs/).
 set -uo pipefail
 
 DIR="${AIRDROP_DIR:-$HOME/Downloads}"
 NAME="${AIRDROP_NAME:-$(uname -n)}"
+ACCEPT_MODE="${ACCEPT_MODE:-auto}"
 TEXT_ACTION="${TEXT_ACTION:-ask}"
 TESTED_OWLY=0.5.0                  # bump deliberately after verifying a newer owly
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/howly"
 RECENT="$CACHE_DIR/recent"
+KNOWN="$CACHE_DIR/known"
+QUARANTINE="$CACHE_DIR/inbox"
 mkdir -p "$DIR" "$CACHE_DIR"
 
 owly_ver="$(owly --version 2>/dev/null | awk '{print $NF}')"
@@ -40,29 +47,60 @@ clip_copy() {   # read stdin into the clipboard; fail if no tool / no display
   elif command -v xsel    >/dev/null; then xsel -b
   else return 1; fi
 }
+is_known()  { [[ -f "$KNOWN" ]] && grep -qxF "$1" "$KNOWN"; }
+add_known() { is_known "$1" || printf '%s\n' "$1" >> "$KNOWN"; }
 
-handle_text() {   # decide clipboard vs file for a received text file
-  local path="$1" sender="$2" i
-  for i in $(seq 1 20); do [[ -s "$path" ]] && break; sleep 0.3; done   # wait for the download
+ask_yesno() {   # graphical yes/no; returns 1 (no) if there is no UI
+  local q="$1"
+  if   command -v kdialog >/dev/null; then kdialog --title howly --yesno "$q"
+  elif command -v zenity  >/dev/null; then zenity --question --title=howly --text="$q"
+  else return 2; fi
+}
+
+handle_text() {   # clipboard vs file for a received text file (already in $DIR)
+  local path="$1" sender="$2" i action="$TEXT_ACTION"
+  for i in $(seq 1 20); do [[ -s "$path" ]] && break; sleep 0.3; done
   [[ -s "$path" ]] || return
-  local action="$TEXT_ACTION"
   if [[ "$action" == ask ]]; then
-    if   command -v kdialog >/dev/null; then
-      kdialog --title howly --yesno "Text from $sender received.\nCopy to clipboard? (No = keep the file)" \
-        && action=clipboard || action=file
-    elif command -v zenity >/dev/null; then
-      zenity --question --title=howly --text="Text from $sender received. Copy to clipboard? (No = keep file)" \
-        && action=clipboard || action=file
+    if ask_yesno "Text from $sender received.\nCopy to clipboard? (No = keep the file)"; then
+      action=clipboard
     else
-      action=file   # no UI available -> keep the file
+      action=file
     fi
   fi
   if [[ "$action" == clipboard ]]; then
-    if clip_copy < "$path"; then
-      rm -f "$path"; notify "Text from $sender copied to clipboard"
-    else
-      notify "No clipboard available; kept $path"   # e.g. headless / no wl-clipboard
+    if clip_copy < "$path"; then rm -f "$path"; notify "Text from $sender copied to clipboard"
+    else notify "No clipboard available; kept $path"; fi
+  fi
+}
+
+finish_file() {   # a file that ended up in $DIR: notify + text handling
+  local path="$1" sender="$2" f; f="$(basename "$path")"
+  notify "Received from $sender: $f → $DIR"
+  case "${f,,}" in *.txt|*.text|*.md) handle_text "$path" "$sender" ;; esac
+}
+
+gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)
+  local qpath="$1" sender="$2" f i; f="$(basename "$qpath")"
+  for i in $(seq 1 40); do [[ -s "$qpath" ]] && break; sleep 0.3; done   # wait for the download
+  local keep=0
+  if [[ "$ACCEPT_MODE" == known ]] && is_known "$sender"; then
+    keep=1
+  else
+    if ask_yesno "Accept \"$f\" from $sender?"; then
+      keep=1
+      if ! is_known "$sender" && ask_yesno "Always accept from $sender from now on?"; then
+        add_known "$sender"
+      fi
+    elif [[ $? -eq 2 ]]; then
+      notify "Held \"$f\" from $sender for review in $QUARANTINE"   # no UI: keep, don't auto-accept
+      return
     fi
+  fi
+  if [[ $keep -eq 1 ]]; then
+    mkdir -p "$DIR"; mv -f "$qpath" "$DIR/$f"; finish_file "$DIR/$f" "$sender"
+  else
+    rm -f "$qpath"; notify "Rejected \"$f\" from $sender"
   fi
 }
 
@@ -72,13 +110,14 @@ RADIO_PID=$!
 trap 'kill "$RADIO_PID" 2>/dev/null || true' EXIT
 sleep 3
 
-notify "Receiving as \"$NAME\" → $DIR"
+recv_dir="$DIR"
+[[ "$ACCEPT_MODE" != auto ]] && { recv_dir="$QUARANTINE"; mkdir -p "$recv_dir"; }
+notify "Receiving as \"$NAME\" ($ACCEPT_MODE) → $DIR"
 
-# --accept auto-accepts (no terminal to confirm in). Parse owly's output and
-# notify (plus remember the sender) for each offered file; text files are routed
-# per TEXT_ACTION.
+# owly --accept lands files in recv_dir; in auto that is $DIR, otherwise the
+# quarantine, where gate_file applies the accept policy afterwards.
 sender="iPhone"
-stdbuf -oL owly receive --dir "$DIR" --name "$NAME" --accept 2>&1 | while IFS= read -r line; do
+stdbuf -oL owly receive --dir "$recv_dir" --name "$NAME" --accept 2>&1 | while IFS= read -r line; do
   case "$line" in
     *"wants to send:"*)
       sender="$(sed -E 's/^"([^"]+)".*/\1/' <<<"$line")"
@@ -87,10 +126,11 @@ stdbuf -oL owly receive --dir "$DIR" --name "$NAME" --accept 2>&1 | while IFS= r
     *'" '*' bytes'*)
       f="$(sed -E 's/^\s*"([^"]+)".*/\1/' <<<"$line")"
       [[ -n "$f" ]] || continue
-      notify "Received from ${sender}: ${f} → $DIR"
-      case "${f,,}" in
-        *.txt|*.text|*.md) handle_text "$DIR/$f" "$sender" & ;;
-      esac
+      if [[ "$ACCEPT_MODE" == auto ]]; then
+        finish_file "$DIR/$f" "$sender" &
+      else
+        gate_file "$recv_dir/$f" "$sender" &
+      fi
       ;;
   esac
 done
