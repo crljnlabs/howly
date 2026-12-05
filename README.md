@@ -19,6 +19,14 @@
   <img src="docs/screenshots/share-light.png" width="860" alt="The howly share window: nearby devices appear as tiles; while sending, the tile turns into the owl and a ring fills with the progress">
 </picture>
 
+<br>
+
+```bash
+yay -S howly howly-kde
+```
+
+<sub>Arch Linux · KDE. GNOME: <code>howly-gnome</code> · other distros and setup: <a href="#install">Install</a></sub>
+
 </div>
 
 <br>
