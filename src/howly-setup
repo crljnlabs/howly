@@ -239,11 +239,16 @@ def write_root(path, content):
         os.unlink(tmp)
 
 
+STOPPED = False   # howly stopped by setup: started again whatever happens
+
+
 def service(action):
+    global STOPPED
     if DRY:
         print(dim(f"  would run: systemctl --user {action} {SERVICE}"))
         return
     run(["systemctl", "--user", action, SERVICE])
+    STOPPED = action == "stop"
 
 
 # --- talking to the user ------------------------------------------------------------
@@ -306,11 +311,14 @@ def rename_usb(card):
     print("  Reconnecting the card so the name applies now ...")
     service("stop")
     time.sleep(2)
-    if not (sudo(["sh", "-c", f"echo '{usb_id}' > /sys/bus/usb/drivers/{driver}/unbind"])
-            and sudo(["sh", "-c", f"echo '{usb_id}' > /sys/bus/usb/drivers/{driver}/bind"])):
-        return card["iface"]
+    unbound = sudo(["sh", "-c", f"echo '{usb_id}' > /sys/bus/usb/drivers/{driver}/unbind"])
+    if unbound:
+        time.sleep(1)
+        sudo(["sh", "-c", f"echo '{usb_id}' > /sys/bus/usb/drivers/{driver}/bind"])
     if DRY:
         return FIXED_NAME
+    if not unbound:
+        return card["iface"]
     # firmware loading takes a few seconds: wait for the renamed interface
     net = f"/sys/bus/usb/drivers/{driver}/{usb_id}/net"
     name = ""
@@ -322,10 +330,12 @@ def rename_usb(card):
             names = []
         if FIXED_NAME in names:
             return FIXED_NAME
-        if names and not names[0].startswith("wlan"):
+        if names:
             name = names[0]
+            if not name.startswith("wlan"):
+                break   # renamed, just not as expected
         time.sleep(0.5)
-    return name or card["iface"]
+    return name   # "" if the card didn't come back
 
 
 def fix_firewall():
@@ -418,14 +428,16 @@ def main():
         print(warn("  USB port it may change again. Run howly setup then."))
     elif rename:
         print(good(f"  The card is now {FIXED_NAME}."))
-    if not name:
+    if not name or (not DRY and not os.path.exists(f"/sys/class/net/{name}")):
         print(bad("  The card didn't come back. Unplug it, plug it in again and rerun howly setup."))
         sys.exit(1)
 
     toml = toml_set(toml, "station", f'"{name}"')
     if country and not toml_get(toml, "country"):
         toml = toml_set(toml, "country", f'"{country}"')
-    write_root(RADIO_TOML, toml)
+    if not write_root(RADIO_TOML, toml):
+        print(bad(f"  Couldn't write {RADIO_TOML}; nothing else was changed there."))
+        sys.exit(1)
 
     # check, and offer what can be fixed here
     for _round in range(3):
@@ -443,7 +455,8 @@ def main():
         print(f"  {todo}")
         if fix == "untested" and ask("  Allow owly to try this card?"):
             toml = toml_set(toml, "allow_untested", "true")
-            write_root(RADIO_TOML, toml)
+            if not write_root(RADIO_TOML, toml):
+                sys.exit(1)
             continue
         if fix == "country":
             cc = guess_country()
@@ -452,7 +465,8 @@ def main():
             except EOFError:
                 cc = cc or "DE"
             toml = toml_set(toml, "country", f'"{cc}"')
-            write_root(RADIO_TOML, toml)
+            if not write_root(RADIO_TOML, toml):
+                sys.exit(1)
             continue
         if fix == "choose":
             print("  Run howly setup again and pick another card.")
@@ -484,3 +498,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print()
         sys.exit(130)
+    finally:
+        if STOPPED:   # never leave howly stopped behind
+            run(["systemctl", "--user", "start", SERVICE])

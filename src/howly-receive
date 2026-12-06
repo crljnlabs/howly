@@ -330,7 +330,7 @@ done
 RADIO_NOTE="$RUN_DIR/radio-problem"   # the reason last shown, so it's shown once
 RADIO_PID=""
 trap '[[ -n "$RADIO_PID" ]] && kill "$RADIO_PID" 2>/dev/null; true' EXIT
-wait_s=5
+wait_s=5; tries=0
 while :; do
   owly radio up >/dev/null 2>&1 &
   RADIO_PID=$!
@@ -347,7 +347,9 @@ while :; do
   [[ -n "$SETUP" ]] && reason="$(timeout 60 "$SETUP" --diagnose 2>/dev/null)"
   [[ -n "$reason" ]] || reason="The Wi-Fi radio didn't start."
   echo "howly: can't receive: $reason" >&2
-  if [[ "$(cat "$RADIO_NOTE" 2>/dev/null)" != "$reason" ]]; then
+  tries=$(( tries + 1 ))
+  # from the second failure on: at login owly's service can need a moment
+  if (( tries >= 2 )) && [[ "$(cat "$RADIO_NOTE" 2>/dev/null)" != "$reason" ]]; then
     printf '%s' "$reason" > "$RADIO_NOTE"
     notify "Can't receive right now" "$reason Run \"howly setup\" in a terminal."
   fi
