@@ -103,12 +103,13 @@ Tested on Arch Linux with KDE Plasma 6 and a MediaTek MT7612U USB adapter
 ```bash
 yay -S howly howly-kde          # KDE / Dolphin
 yay -S howly howly-gnome        # GNOME / Nautilus (experimental)
+howly setup                     # pick your Wi-Fi card, guided
 systemctl --user enable --now howly.service
 ```
 
-Then point owly at your Wi-Fi card once: set `station = "wlpXXX"` in
-`/etc/owly/radio.toml` (your interface name from `iw dev`) and check with
-`owly doctor`.
+`howly setup` lists your Wi-Fi cards, recommends the one that fits, gives a USB
+stick a fixed name (so it keeps working on any port and after every reboot) and
+checks the result. If something doesn't fit, it tells you what to do.
 
 | Package | What it is |
 |---|---|
@@ -123,7 +124,8 @@ git clone https://github.com/crljnlabs/howly
 cd howly && ./install.sh        # core + menus for the file managers it finds
 ```
 
-`./install.sh uninstall` removes it again. owly has to be installed separately.
+`./install.sh uninstall` removes it again. owly has to be installed separately;
+then run `howly setup`.
 
 ## Usage
 

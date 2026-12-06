@@ -51,6 +51,7 @@ install -Dm755 "$SRC/howly-share"     "$LIB/howly-share"
 install -Dm644 "$SRC/howly-share.qml" "$LIB/howly-share.qml"
 install -Dm644 "$SRC/howly-owl.svg"    "$LIB/howly-owl.svg"
 install -Dm755 "$SRC/howly-progress"   "$LIB/howly-progress"
+install -Dm755 "$SRC/howly-setup"      "$LIB/howly-setup"
 ln -sf "$LIB/howly-share" "$BIN/howly-share"
 python3 -c 'import PySide6.QtQuick' 2>/dev/null || \
   echo "note: PySide6 not found (pacman -S pyside6). The right-click menu falls back to plain dialogs."

@@ -306,11 +306,6 @@ gate_file() {   # ask/known: decide keep (move to $DIR) or reject (delete)
   fi
 }
 
-# Hold the radio up (owlyd leases the card out).
-owly radio up >/dev/null 2>&1 &
-RADIO_PID=$!
-trap 'kill "$RADIO_PID" 2>/dev/null || true' EXIT
-
 # After the computer sleeps, the USB Wi-Fi card is reset on wake and loses the
 # monitor setup, while owly keeps running and receives nothing. On wake, end
 # the service; systemd restarts it (Restart=always) and that sets the radio up
@@ -323,14 +318,42 @@ trap 'kill "$RADIO_PID" 2>/dev/null || true' EXIT
       fi
     done ) &
 
-# Wait for awdl0 to actually appear before receiving, so owly receive doesn't
-# hit ENODEV on a slow start (which would otherwise churn the service).
-for _ in $(seq 1 40); do
-  ip link show awdl0 >/dev/null 2>&1 && break
-  kill -0 "$RADIO_PID" 2>/dev/null || { echo "howly: 'owly radio up' exited" >&2; exit 1; }
-  sleep 0.5
+# Hold the radio up (owlyd leases the card out). When it can't come up (the
+# card is missing, was renamed or doesn't suit owly), say why once, in plain
+# words from howly-setup --diagnose, and keep trying calmly. Exiting instead
+# made systemd restart the service every few seconds without a word.
+SETUP=""
+for _p in "$(dirname "$(readlink -f "$0")")/howly-setup" \
+          "$HOME/.local/lib/howly/howly-setup" /usr/lib/howly/howly-setup; do
+  [[ -x "$_p" ]] && { SETUP="$_p"; break; }
 done
-ip link show awdl0 >/dev/null 2>&1 || { echo "howly: awdl0 did not come up" >&2; exit 1; }
+RADIO_NOTE="$RUN_DIR/radio-problem"   # the reason last shown, so it's shown once
+RADIO_PID=""
+trap '[[ -n "$RADIO_PID" ]] && kill "$RADIO_PID" 2>/dev/null; true' EXIT
+wait_s=5
+while :; do
+  owly radio up >/dev/null 2>&1 &
+  RADIO_PID=$!
+  # wait for awdl0 before receiving, so owly receive doesn't hit ENODEV
+  for _ in $(seq 1 40); do
+    ip link show awdl0 >/dev/null 2>&1 && break
+    kill -0 "$RADIO_PID" 2>/dev/null || break
+    sleep 0.5
+  done
+  sleep 1   # owly radio up still running a moment later: it really is up
+  kill -0 "$RADIO_PID" 2>/dev/null && ip link show awdl0 >/dev/null 2>&1 && break
+  kill "$RADIO_PID" 2>/dev/null; wait "$RADIO_PID" 2>/dev/null; RADIO_PID=""
+  reason=""
+  [[ -n "$SETUP" ]] && reason="$(timeout 60 "$SETUP" --diagnose 2>/dev/null)"
+  [[ -n "$reason" ]] || reason="The Wi-Fi radio didn't start."
+  echo "howly: can't receive: $reason" >&2
+  if [[ "$(cat "$RADIO_NOTE" 2>/dev/null)" != "$reason" ]]; then
+    printf '%s' "$reason" > "$RADIO_NOTE"
+    notify "Can't receive right now" "$reason Run \"howly setup\" in a terminal."
+  fi
+  sleep "$wait_s"; (( wait_s < 30 )) && wait_s=$(( wait_s * 2 ))
+done
+rm -f "$RADIO_NOTE"
 
 recv_dir="$DIR"
 [[ "$ACCEPT_MODE" != auto ]] && { recv_dir="$QUARANTINE"; mkdir -p "$recv_dir"; }

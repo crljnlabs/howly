@@ -8,6 +8,12 @@ cmd="${1:-}"; [[ $# -gt 0 ]] && shift
 
 case "$cmd" in
   send)            exec howly-drop "$@" ;;
+  setup)   # pick the Wi-Fi card owly uses, give it a fixed name, check it
+    for s in "$(dirname "$(readlink -f "$0")")/howly-setup" \
+             "$HOME/.local/lib/howly/howly-setup" /usr/lib/howly/howly-setup; do
+      [[ -x "$s" ]] && exec "$s" "$@"
+    done
+    echo "howly-setup isn't installed" >&2; exit 1 ;;
   list)            exec howly-drop --list ;;
   reload|restart)  systemctl --user restart "$SERVICE" && echo "howly receiver reloaded (howly.conf re-read)." ;;
   status)          systemctl --user status "$SERVICE" --no-pager ;;
@@ -46,6 +52,7 @@ case "$cmd" in
     cat <<'EOF'
 howly: share files with nearby Apple devices from Linux (built on owly)
 
+  howly setup          set up the Wi-Fi card (guided; --dry-run shows the plan)
   howly send FILE...   send files (alias for howly-drop; also: --clipboard, -r, --to)
   howly list           list nearby / recently used devices
   howly name [NAME]    show or change the name nearby devices see

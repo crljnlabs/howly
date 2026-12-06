@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `howly setup`: a guided setup for the Wi-Fi card. It lists the cards, recommends
+  one, lets you pick, gives a USB stick a fixed name so it survives other ports
+  and reboots, and checks the result with plain advice when something doesn't fit.
+- When the radio can't start, howly says why in one notification and keeps
+  trying calmly, instead of restarting silently every few seconds.
 - Receiving keeps working after the computer sleeps: on wake howly sets the
   radio up afresh (the USB Wi-Fi card is reset while asleep).
 - Stopping or restarting howly lets owly sign off first, so nearby devices

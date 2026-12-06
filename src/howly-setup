@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""howly setup: pick the Wi-Fi card owly uses, give it a fixed name, check it.
+
+    howly setup              guided setup in the terminal
+    howly setup --dry-run    show what would change, change nothing
+    howly-setup --diagnose   one line for howly-receive: why the radio is down
+
+owly finds its card by interface name (`station` in /etc/owly/radio.toml),
+and a USB stick's name follows the port it enumerates on: behind a hub that
+comes up as USB 2 one boot and USB 3 the next, wlp0s20u5u2 turns into
+wlp0s20u9u2 and owly finds nothing. So for a USB card this writes a systemd
+.link file that names it wlhowly0 wherever it is plugged in.
+
+Root is needed only for /etc; every such step goes through sudo and is shown
+first. Standard library only.
+"""
+import json
+import locale
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+RADIO_TOML = "/etc/owly/radio.toml"
+LINK_FILE = "/etc/systemd/network/10-howly-wifi.link"
+FIXED_NAME = "wlhowly0"
+OWLY_IFACES = {"awdl0", "owlymon0", "owlyibss0", "owlyap0", "owlygo0"}
+SERVICE = "howly.service"
+
+DRY = "--dry-run" in sys.argv
+COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def c(code, s):
+    return f"\033[{code}m{s}\033[0m" if COLOR else s
+
+
+bold = lambda s: c("1", s)
+dim = lambda s: c("2", s)
+good = lambda s: c("32", s)
+warn = lambda s: c("33", s)
+bad = lambda s: c("31", s)
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def out(cmd):
+    try:
+        return run(cmd).stdout
+    except OSError:
+        return ""
+
+
+def read(path):
+    try:
+        with open(path) as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+# --- what owly says, in plain words ------------------------------------------
+
+def doctor():
+    """owly doctor --json, or None when owly can't be asked."""
+    if not shutil.which("owly"):
+        return None
+    try:
+        r = run(["owly", "doctor", "--json"], timeout=40)
+        return json.loads(r.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def explain(say, station=""):
+    """(problem, what to do, fix) for one of owly doctor's "missing" lines.
+    fix names something setup can do about it, else None. owly's ids are
+    coarse (hardware/backend/radio), so this goes by owly's sentence."""
+    s = say.lower()
+    name = station or "the configured card"
+    m = re.search(r"set to use, (\S+), doesn't exist", say)
+    if m:
+        return (f"The Wi-Fi card owly is set to use ({m.group(1)}) isn't there.",
+                "USB sticks can get a new name when they come up on another port. "
+                "Pick the card again; setup gives it a fixed name.", "choose")
+    if "has no wi-fi radio behind it" in s:
+        return (f"{name} isn't a Wi-Fi card.", "Pick your Wi-Fi card.", "choose")
+    if "no wi-fi interface that owly can use" in s:
+        return ("No usable Wi-Fi card was found.",
+                "Plug in a Wi-Fi card that supports active monitor mode, for example a "
+                "USB stick with a MediaTek MT7612U chip, then run howly setup again.", None)
+    if "hasn't been tested" in s or "isn't on by default" in s:
+        return ("owly hasn't been tested with this Wi-Fi card yet.",
+                "It may still work. Setup can allow it for a try.", "untested")
+    if "known not to work" in s:
+        return ("This Wi-Fi card is known not to work with owly.",
+                "Use another card. USB sticks with active monitor support work well.", None)
+    if ("monitor interface beside" in s or "neither ad-hoc" in s
+            or "group owner" in s or "doesn't support an active monitor" in s):
+        return ("This Wi-Fi card lacks a feature owly needs.",
+                "Use another card. USB sticks with active monitor support work well.", None)
+    if "hostapd" in s:
+        return ("owly needs hostapd for this card.", "Install it: sudo pacman -S hostapd", None)
+    if "isn't connected" in s:
+        return ("This card has to be connected to a Wi-Fi network first.",
+                "Connect it to your Wi-Fi, then try again.", None)
+    if "your wi-fi network is on" in s:
+        return ("Your Wi-Fi network is on a channel nearby devices can't share.",
+                "Move the router to channel 6, 44 or 149, or use a second Wi-Fi card for howly.", None)
+    if "may not transmit" in s:
+        if "regulatory domain" in s:
+            return ("The card isn't allowed to send on the channels needed (6, 44, 149).",
+                    "Your country isn't set. Setup can set it.", "country")
+        return ("The card isn't allowed to send on the channels needed (6, 44, 149) here.",
+                "Check the country setting, or use another card.", "country")
+    if "can't be read" in s:
+        return ("owly's settings file can't be read.", "Setup writes it again.", "choose")
+    if "nl80211" in s:
+        return ("owly can't read what the card can do.",
+                "Unplug and replug the card, or restart the computer.", None)
+    # unknown: owly's own sentence, in howly's words for the feature
+    plain = re.sub(r"\bAirDrop\b", "sharing", say)
+    return (plain, "Run howly setup for a guided check.", None)
+
+
+def diagnose_line():
+    d = doctor()
+    if d is None:
+        return "owly isn't installed or its service doesn't answer."
+    if not d.get("missing"):
+        return ""
+    problem, todo, _ = explain(d["missing"][0].get("say", ""), d.get("station") or "")
+    return f"{problem} {todo}"
+
+
+# --- the Wi-Fi cards ------------------------------------------------------------
+
+def udev_props(iface):
+    props = {}
+    for line in out(["udevadm", "info", "-q", "property", "-p", f"/sys/class/net/{iface}"]).splitlines():
+        k, _, v = line.partition("=")
+        props[k] = v
+    return props
+
+
+def default_route_dev():
+    m = re.search(r"\bdev (\S+)", out(["ip", "route", "show", "default"]))
+    return m.group(1) if m else ""
+
+
+def cards():
+    found = []
+    internet = default_route_dev()
+    for iface in sorted(os.listdir("/sys/class/net")):
+        base = f"/sys/class/net/{iface}"
+        if iface in OWLY_IFACES or not os.path.exists(f"{base}/phy80211"):
+            continue
+        phy = read(f"{base}/phy80211/name").strip()
+        dev = os.path.realpath(f"{base}/device")
+        driver = os.path.basename(os.path.realpath(f"{base}/device/driver"))
+        usb = "/usb" in dev
+        props = udev_props(iface)
+        if usb:
+            vid, pid = props.get("ID_VENDOR_ID", ""), props.get("ID_MODEL_ID", "")
+        else:
+            vid = read(f"{base}/device/vendor").strip().removeprefix("0x")
+            pid = read(f"{base}/device/device").strip().removeprefix("0x")
+        product = props.get("ID_MODEL_FROM_DATABASE") or props.get("ID_MODEL", "").replace("_", " ")
+        vendor = props.get("ID_VENDOR_FROM_DATABASE", "")
+        info = out(["iw", "phy", phy, "info"])
+        mode = re.search(r"\btype (\w+)", out(["iw", "dev", iface, "info"]))
+        found.append({
+            "iface": iface, "phy": phy, "driver": driver, "usb": usb,
+            "usb_id": os.path.basename(dev) if usb else "",
+            "vid": vid, "pid": pid,
+            "label": " ".join(x for x in (vendor, product) if x) or driver,
+            "active_monitor": "supports active monitor" in info,
+            "five_ghz": bool(re.search(r"\* 5[0-9]{3}(\.[0-9])? MHz", info)),
+            "internet": iface == internet,
+            "type": mode.group(1) if mode else "",
+        })
+    return found
+
+
+def score(card):
+    return (card["active_monitor"] * 4 + card["five_ghz"] * 2
+            + (not card["internet"]) + card["usb"] * 0.5)
+
+
+# --- /etc/owly/radio.toml -------------------------------------------------------
+
+def toml_get(text, key):
+    m = re.search(rf'^\s*{key}\s*=\s*"?([^"\n]*)"?\s*$', text, re.M)
+    return m.group(1).strip() if m else None
+
+
+def toml_set(text, key, value):
+    line = f"{key} = {value}"
+    if re.search(rf"^\s*{key}\s*=", text, re.M):
+        return re.sub(rf"^\s*{key}\s*=.*$", line, text, count=1, flags=re.M)
+    return (text.rstrip("\n") + "\n" if text.strip() else "") + line + "\n"
+
+
+# --- doing things as root ----------------------------------------------------------
+
+def sudo(cmd, text_in=None, what=""):
+    """Run cmd with sudo (or show it in --dry-run). True on success."""
+    shown = " ".join(cmd)
+    if DRY:
+        print(dim(f"  would run: sudo {shown}"))
+        return True
+    r = subprocess.run(["sudo", *cmd], input=text_in, text=True, capture_output=True)
+    if r.returncode != 0:
+        print(bad(f"  failed: sudo {shown}"))
+        if r.stderr.strip():
+            print(dim("  " + r.stderr.strip().splitlines()[-1]))
+        return False
+    return True
+
+
+def write_root(path, content):
+    if DRY:
+        print(dim(f"  would write {path}:"))
+        for line in content.rstrip("\n").splitlines():
+            print(dim(f"    {line}"))
+        return True
+    with tempfile.NamedTemporaryFile("w", delete=False) as fh:
+        fh.write(content)
+        tmp = fh.name
+    try:
+        return (sudo(["mkdir", "-p", os.path.dirname(path)])
+                and sudo(["install", "-m", "644", tmp, path]))
+    finally:
+        os.unlink(tmp)
+
+
+def service(action):
+    if DRY:
+        print(dim(f"  would run: systemctl --user {action} {SERVICE}"))
+        return
+    run(["systemctl", "--user", action, SERVICE])
+
+
+# --- talking to the user ------------------------------------------------------------
+
+def ask(prompt, default=True):
+    hint = "[Y/n]" if default else "[y/N]"
+    try:
+        a = input(f"{prompt} {hint} ").strip().lower()
+    except EOFError:
+        return default
+    return default if not a else a in ("y", "yes", "j", "ja")
+
+
+def choose(n, default):
+    while True:
+        try:
+            a = input(f"Which card? [1-{n}, Enter = {default}, q = quit] ").strip().lower()
+        except EOFError:
+            return default
+        if not a:
+            return default
+        if a == "q":
+            sys.exit(0)
+        if a.isdigit() and 1 <= int(a) <= n:
+            return int(a)
+        print(warn(f"  Please type a number from 1 to {n}."))
+
+
+def describe(card, current):
+    marks = [
+        good("active monitor") if card["active_monitor"] else bad("no active monitor"),
+        good("5 GHz") if card["five_ghz"] else warn("no 5 GHz"),
+        "USB" if card["usb"] else "built in",
+    ]
+    if card["internet"]:
+        marks.append(warn("carries your internet"))
+    if card["iface"] == current:
+        marks.append(bold("in use by owly"))
+    return f"{bold(card['iface'])}  {card['label']} ({card['driver']}, {card['vid']}:{card['pid']})\n      " \
+        + ", ".join(marks)
+
+
+# --- the steps ----------------------------------------------------------------------
+
+def rename_usb(card):
+    """Fixed name for a USB card: .link file, then a fresh add event so it
+    applies now. Returns the name the card has afterwards."""
+    link = (
+        "# Written by howly setup: a fixed name for the Wi-Fi card owly uses,\n"
+        "# whichever USB port it comes up on.\n"
+        "[Match]\n"
+        "OriginalName=wlan*\n"
+        f"Property=ID_VENDOR_ID={card['vid']} ID_MODEL_ID={card['pid']}\n"
+        "\n[Link]\n"
+        f"Name={FIXED_NAME}\n"
+    )
+    if not write_root(LINK_FILE, link):
+        return card["iface"]
+    usb_id, driver = card["usb_id"], card["driver"]
+    print("  Reconnecting the card so the name applies now ...")
+    service("stop")
+    time.sleep(2)
+    if not (sudo(["sh", "-c", f"echo '{usb_id}' > /sys/bus/usb/drivers/{driver}/unbind"])
+            and sudo(["sh", "-c", f"echo '{usb_id}' > /sys/bus/usb/drivers/{driver}/bind"])):
+        return card["iface"]
+    if DRY:
+        return FIXED_NAME
+    # firmware loading takes a few seconds: wait for the renamed interface
+    net = f"/sys/bus/usb/drivers/{driver}/{usb_id}/net"
+    name = ""
+    for _ in range(60):
+        run(["udevadm", "settle", "--timeout=2"])
+        try:
+            names = [n for n in os.listdir(net) if n not in OWLY_IFACES]
+        except OSError:
+            names = []
+        if FIXED_NAME in names:
+            return FIXED_NAME
+        if names and not names[0].startswith("wlan"):
+            name = names[0]
+        time.sleep(0.5)
+    return name or card["iface"]
+
+
+def fix_firewall():
+    if "ENABLED=yes" not in read("/etc/ufw/ufw.conf"):
+        return
+    status = out(["sudo", "-n", "ufw", "status"]) if not DRY else ""
+    if "awdl0" in status:
+        print(good("  Firewall: nearby devices may connect (rule for awdl0 found)."))
+        return
+    print(warn("  Firewall (UFW) is on and may block nearby devices."))
+    if ask("  Allow incoming connections on awdl0?"):
+        sudo(["ufw", "allow", "in", "on", "awdl0"])
+
+
+def guess_country():
+    reg = re.search(r"country (\w\w):", out(["iw", "reg", "get"]))
+    if reg and reg.group(1) != "00":
+        return reg.group(1)
+    lang = locale.getlocale()[0] or os.environ.get("LANG", "")
+    m = re.match(r"[a-z]{2}_([A-Z]{2})", lang)
+    return m.group(1) if m else ""
+
+
+def main():
+    if "--diagnose" in sys.argv:
+        line = diagnose_line()
+        if line:
+            print(line)
+        sys.exit(1 if line else 0)
+
+    print(bold("howly setup") + (warn("  (dry run: nothing is changed)") if DRY else ""))
+    print()
+    if not shutil.which("owly"):
+        print(bad("owly isn't installed.") + " howly needs it for the radio: yay -S owly")
+        sys.exit(1)
+
+    toml = read(RADIO_TOML)
+    current = toml_get(toml, "station") or ""
+    d = doctor()
+    if d is not None and not d.get("missing") and d.get("station"):
+        print(good(f"Everything works: owly uses {d['station']} on channel {d.get('channel')}."))
+        if not ask("Set it up again anyway?", default=False):
+            sys.exit(0)
+        print()
+
+    found = cards()
+    if not found:
+        print(bad("No Wi-Fi card found."))
+        print("Plug in a Wi-Fi card that supports active monitor mode, for example a USB stick")
+        print("with a MediaTek MT7612U chip, then run howly setup again.")
+        sys.exit(1)
+
+    ranked = sorted(found, key=score, reverse=True)
+    print("Wi-Fi cards on this computer:")
+    for i, card in enumerate(ranked, 1):
+        star = good(" (recommended)") if i == 1 and ranked[0]["active_monitor"] else ""
+        print(f"  {i}. {describe(card, current)}{star}")
+    print()
+    if not ranked[0]["active_monitor"]:
+        print(warn("None of these cards supports active monitor mode, which owly uses on most cards."))
+        print(warn("You can still try one; owly will say if it can't work with it."))
+        print()
+    pick = ranked[choose(len(ranked), 1) - 1] if len(ranked) > 1 else ranked[0]
+    if len(ranked) == 1 and not ask(f"Use {pick['iface']}?"):
+        sys.exit(0)
+    if pick["internet"]:
+        print(warn(f"  {pick['iface']} carries your internet connection. owly can share it with"))
+        print(warn("  some cards; if your connection drops, pick another card."))
+
+    # the plan
+    country = toml_get(toml, "country") or guess_country()
+    rename = pick["usb"] and pick["iface"] != FIXED_NAME and pick["vid"] and pick["pid"]
+    print()
+    print(bold("What setup will do:"))
+    if rename:
+        print(f"  1. Give {pick['iface']} the fixed name {FIXED_NAME} (USB names change between ports and boots).")
+    print(f"  {'2' if rename else '1'}. Tell owly to use it" + (f" and that you're in {country}." if country else "."))
+    print(f"  {'3' if rename else '2'}. Restart howly and check that everything works.")
+    print(dim("  Changes to /etc need your password (sudo)."))
+    if not ask("Go ahead?"):
+        sys.exit(0)
+    if not DRY and subprocess.run(["sudo", "-v"]).returncode != 0:
+        print(bad("Without sudo nothing can be changed."))
+        sys.exit(1)
+    print()
+
+    name = rename_usb(pick) if rename else pick["iface"]
+    if rename and name != FIXED_NAME:
+        print(warn(f"  The card kept the name {name}. howly uses that name; after a reboot or another"))
+        print(warn("  USB port it may change again. Run howly setup then."))
+    elif rename:
+        print(good(f"  The card is now {FIXED_NAME}."))
+    if not name:
+        print(bad("  The card didn't come back. Unplug it, plug it in again and rerun howly setup."))
+        sys.exit(1)
+
+    toml = toml_set(toml, "station", f'"{name}"')
+    if country and not toml_get(toml, "country"):
+        toml = toml_set(toml, "country", f'"{country}"')
+    write_root(RADIO_TOML, toml)
+
+    # check, and offer what can be fixed here
+    for _round in range(3):
+        if DRY:
+            break
+        d = doctor()
+        missing = (d or {}).get("missing") or []
+        if d is None:
+            print(bad("  owly's service doesn't answer. Is owly installed completely?"))
+            break
+        if not missing:
+            break
+        problem, todo, fix = explain(missing[0].get("say", ""), name)
+        print(bad(f"  Problem: {problem}"))
+        print(f"  {todo}")
+        if fix == "untested" and ask("  Allow owly to try this card?"):
+            toml = toml_set(toml, "allow_untested", "true")
+            write_root(RADIO_TOML, toml)
+            continue
+        if fix == "country":
+            cc = guess_country()
+            try:
+                cc = input(f"  Your country, two letters [{cc or 'DE'}]: ").strip().upper() or cc or "DE"
+            except EOFError:
+                cc = cc or "DE"
+            toml = toml_set(toml, "country", f'"{cc}"')
+            write_root(RADIO_TOML, toml)
+            continue
+        if fix == "choose":
+            print("  Run howly setup again and pick another card.")
+        sys.exit(1)
+
+    fix_firewall()
+    service("restart")
+    if DRY:
+        print()
+        print(good("Dry run done. Run howly setup without --dry-run to apply this."))
+        return
+    print("  Starting howly ...")
+    for _ in range(40):
+        if os.path.exists("/sys/class/net/awdl0"):
+            break
+        time.sleep(0.5)
+    d = doctor()
+    print()
+    if d and not d.get("missing"):
+        print(good(f"Done. owly uses {d.get('station')} on channel {d.get('channel')}, and howly is receiving."))
+        print("On the iPhone, set receiving to Everyone for 10 Minutes in Control Center, then share.")
+    else:
+        print(warn("howly restarted, but owly still reports a problem. Run howly setup again for details."))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print()
+        sys.exit(130)

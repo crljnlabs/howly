@@ -2,9 +2,8 @@ post_install() {
   cat <<'EOF'
 ==> howly installed.
 
-  1) Point owly at the right Wi-Fi card (one time):
-       edit /etc/owly/radio.toml  ->  station = "wlpXXX"
-       verify:  owly doctor        (should say "ready")
+  1) Set up the Wi-Fi card (one time, guided):
+       howly setup
 
   2) Turn on the background receiver (per user, starts at login):
        systemctl --user enable --now howly.service
